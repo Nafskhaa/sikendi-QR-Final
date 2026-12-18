@@ -117,6 +117,11 @@ interface KebijakanBuilderFormProps {
   primarySaveLabel?: string;
   secondarySaveLabel?: string;
   validateOnSave?: boolean;
+  lockedByQrNumbering?: boolean;
+  issuedDocNumber?: string;
+  issuedTitle?: string;
+  numberingRequestId?: string;
+  onSubmittedSuccess?: () => void;
   onSaveEdit?: (payload: KebijakanBuilderEditPayload) => Promise<{ ok: boolean; error?: string }>;
   onSecondarySaveEdit?: (
     payload: KebijakanBuilderEditPayload
@@ -133,6 +138,11 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
   primarySaveLabel = 'Simpan Perubahan (Auto-Sinkron Word & PDF)',
   secondarySaveLabel,
   validateOnSave = false,
+  lockedByQrNumbering = false,
+  issuedDocNumber,
+  issuedTitle,
+  numberingRequestId,
+  onSubmittedSuccess,
   onSaveEdit,
   onSecondarySaveEdit,
   onCancelEdit,
@@ -140,6 +150,9 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
   const { currentUser, users, documents, createDocument, jumpToDocuments, addToast } = useAppStore();
 
   const isEditMode = mode === 'edit' && Boolean(initialDocument);
+  const isLockedByQrNumbering = !isEditMode && Boolean(lockedByQrNumbering);
+  const resolvedIssuedDocNumber =
+    !isEditMode && issuedDocNumber?.trim() ? issuedDocNumber.trim() : '';
   const initKb = initialDocument?.kebijakanData;
   const isAdminQr = canManageDocNumber(currentUser);
   const unit: HospitalUnit = initialDocument?.unit ?? selectedUnit ?? currentUser?.unit ?? 'QR';
@@ -258,6 +271,12 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
     }
     setRelatedUnits(unit);
   }, [unit, unitApprover, isEditMode]);
+
+  useEffect(() => {
+    if (!isEditMode && issuedTitle?.trim()) {
+      setTitle(issuedTitle.trim());
+    }
+  }, [isEditMode, issuedTitle]);
 
   const liveValidation = useMemo(
     () =>
@@ -394,7 +413,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
       : autoPreview.docNumber
     : isEditMode && isOfficialRevisionDocNumber(initialDocument?.docNumber)
     ? initialDocument!.docNumber.trim()
-    : PENDING_DOC_NUMBER_LABEL;
+    : resolvedIssuedDocNumber || PENDING_DOC_NUMBER_LABEL;
 
   const effectiveRevisionNumber = isAdminQr
     ? revisionNumber.trim() || '00'
@@ -616,6 +635,18 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
   const handleSaveOrSubmit = async (saveAsDraft: boolean) => {
     setFormError('');
 
+    if (isLockedByQrNumbering) {
+      const lockMsg =
+        'Dokumen Kebijakan wajib memiliki nomor resmi dari Departemen QR terlebih dahulu. Ajukan penomoran ke QR di atas sebelum menginput dokumen.';
+      setFormError(lockMsg);
+      addToast({
+        type: 'warning',
+        title: 'Menunggu penomoran dari QR',
+        description: lockMsg,
+      });
+      return;
+    }
+
     const parsedTags = parseKeywordsInput(tagsText).map((t) => t.toLowerCase());
     if (saveAsDraft && parsedTags.length === 0) {
       const tagMissing: MissingRequiredField[] = [
@@ -692,7 +723,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
       const finalKebijakanData: KebijakanDocumentData = {
         ...kebijakanData,
         title: rawTitle,
-        docNumber: isAdminQr ? displayDocNumber : PENDING_DOC_NUMBER_LABEL,
+        docNumber: displayDocNumber,
         revisionNumber: isAdminQr ? effectiveRevisionNumber : '00',
         includeUnitCodeTable: false,
         includeCodeReferenceTable: false,
@@ -718,7 +749,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
             category: 'Kebijakan',
             title: rawTitle,
             unit,
-            docNumber: isAdminQr ? displayDocNumber : PENDING_DOC_NUMBER_LABEL,
+            docNumber: displayDocNumber,
             stage: 'draft',
             picInputName: picInputName.trim(),
             createdBy: currentUser.name,
@@ -781,6 +812,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
             ? tags
             : ['kebijakan', unit.toLowerCase(), kebijakanCategory.toLowerCase(), level.toLowerCase()],
         manualDocNumber: adminManualDocNumber,
+        numberingRequestId: !isEditMode ? numberingRequestId : undefined,
         revisionNumber: isAdminQr ? effectiveRevisionNumber : '00',
         documentDate: issueDate,
         effectiveDate,
@@ -800,6 +832,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
         return;
       }
 
+      onSubmittedSuccess?.();
       jumpToDocuments('approvals');
     } catch {
       setFormError('Gagal menghasilkan pasangan berkas Word & PDF Kebijakan.');
@@ -926,6 +959,21 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
         )
       )}
 
+      {isLockedByQrNumbering && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-950">
+          <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-bold">Menunggu penomoran dari QR</p>
+            <p className="text-amber-900">
+              Kolom formulir <strong>Kebijakan</strong> terkunci hingga Departemen QR menerbitkan
+              Nomor Dokumen resmi. Ajukan penomoran di panel atas, lalu klik{' '}
+              <strong>Lanjut Input Dokumen</strong> pada pengajuan yang berstatus{' '}
+              <strong>Diterbitkan</strong>.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* 5-Section Step Navigation */}
       <HorizontalScrollContainer
         controlsVariant="inline"
@@ -966,6 +1014,14 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
         </div>
       </HorizontalScrollContainer>
 
+      <fieldset
+        disabled={isLockedByQrNumbering}
+        className={
+          isLockedByQrNumbering
+            ? 'space-y-5 opacity-60 pointer-events-none select-none'
+            : 'space-y-5'
+        }
+      >
       {/* SECTION A: IDENTITAS KEBIJAKAN */}
       {activeStep === 'identitas' && (
         <section className="glass-panel p-5 sm:p-6 space-y-5">
@@ -1099,6 +1155,11 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                     </div>
                   )}
                 </>
+              ) : resolvedIssuedDocNumber ? (
+                <div className="rounded-xl border border-emerald-300 bg-emerald-50/75 px-3.5 py-2.5 flex items-center gap-2 text-xs text-emerald-900">
+                  <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span className="font-mono font-bold">{resolvedIssuedDocNumber}</span>
+                </div>
               ) : (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2.5 flex items-center gap-2 text-xs text-amber-900">
                   <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -2326,6 +2387,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
           )}
         </section>
       )}
+      </fieldset>
 
       {/* Persistent Edit Mode Save Bar (No Word/PDF re-upload — auto-regenerates synced Word & PDF) */}
       {isEditMode && (

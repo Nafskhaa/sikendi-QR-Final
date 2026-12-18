@@ -1,7 +1,8 @@
 import {
   DEFAULT_MASTER_UNITS,
   areUnitsEquivalent,
-} from '../data/masterData';
+  normalizeUnitText,
+} from '../data/masterData.ts';
 import type {
   HospitalUnit,
   Stage7ProgressStatus,
@@ -9,7 +10,7 @@ import type {
   UserAccount,
   UserPositionLevel,
   UserRole,
-} from '../types/qr';
+} from '../types/qr.ts';
 
 export const UNASSIGNED_PARENT_UNIT_LABEL = 'Belum ada unit induk' as const;
 
@@ -106,6 +107,116 @@ export function buildUnitHierarchy(
   }
 
   return groups;
+}
+
+/**
+ * Checks whether a unit name already exists under the SAME parent unit (case-insensitive,
+ * collapsing repeated whitespace). Same name under a DIFFERENT parent unit is allowed.
+ */
+export function isDuplicateUnitInParent(
+  masterUnits: UnitMasterEntry[],
+  unitName: string,
+  parentUnit: string,
+  excludeUnitId?: string
+): boolean {
+  const targetName = normalizeUnitText(unitName).toLowerCase();
+  const targetParent = normalizeUnitText(parentUnit).toLowerCase();
+  if (!targetName) return false;
+  return masterUnits.some((entry) => {
+    if (excludeUnitId && entry.id === excludeUnitId) return false;
+    const entryName = normalizeUnitText(entry.name).toLowerCase();
+    const entryParent = normalizeUnitText(entry.division).toLowerCase();
+    return entryName === targetName && entryParent === targetParent;
+  });
+}
+
+/**
+ * Generates a short uppercase code for a newly added unit (bounded to 12 chars, Firestore-safe).
+ */
+export function generateUnitCodeFromName(unitName: string): string {
+  const clean = normalizeUnitText(unitName);
+  const words = clean.split(' ').filter(Boolean);
+  let candidate = '';
+  if (words.length >= 2) {
+    candidate = words
+      .map((w) => w.replace(/[^A-Za-z0-9]/g, '').slice(0, 2))
+      .join('')
+      .toUpperCase();
+  } else {
+    candidate = clean.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  }
+  const trimmed = candidate.slice(0, 8);
+  return trimmed || 'UNIT';
+}
+
+/**
+ * Builds a unique Firestore-safe unit ID incorporating parent unit + unit name so
+ * identical unit names under different parent units always have distinct IDs.
+ */
+export function buildUniqueMasterUnitId(
+  parentUnit: string,
+  unitName: string,
+  existingUnits: UnitMasterEntry[]
+): string {
+  const slugify = (val: string) =>
+    normalizeUnitText(val)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28);
+  const parentSlug = slugify(parentUnit) || 'div';
+  const unitSlug = slugify(unitName) || 'unit';
+  const baseId = `unit-${parentSlug}-${unitSlug}`;
+  const existingIds = new Set(existingUnits.map((u) => u.id));
+  if (!existingIds.has(baseId)) return baseId;
+  let counter = 2;
+  while (existingIds.has(`${baseId}-${counter}`)) {
+    counter += 1;
+  }
+  return `${baseId}-${counter}`;
+}
+
+/**
+ * Returns true if an existing Kadept or Kadiv account's scope covers the parent unit Medical
+ * (via parent_unit, parentUnits, or legacy unit/managedUnits containing "Medis").
+ */
+export function isMedicalParentScopedManager(
+  user: UserAccount | null | undefined
+): boolean {
+  if (!user) return false;
+  if (user.role !== 'kadep' && user.role !== 'kadiv') return false;
+  if (normalizeUnitText(user.parent_unit).toLowerCase() === 'medical') return true;
+  if (
+    Array.isArray(user.parentUnits) &&
+    user.parentUnits.some((p) => normalizeUnitText(p).toLowerCase() === 'medical')
+  ) {
+    return true;
+  }
+  if (normalizeUnitText(user.unit).toLowerCase() === 'medis') return true;
+  if (
+    Array.isArray(user.managedUnits) &&
+    user.managedUnits.some((u) => normalizeUnitText(u).toLowerCase() === 'medis')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns the 4 newly added Medical sub-units (plus any active sub-units under Medical)
+ * that automatically enter scope for existing Medical-scoped Kadept/Kadiv accounts.
+ */
+export function getActiveSubUnitsForParent(
+  parentUnit: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): HospitalUnit[] {
+  const targetParent = normalizeUnitText(parentUnit).toLowerCase();
+  if (!targetParent) return [];
+  return masterUnits
+    .filter(
+      (u) => u.active && normalizeUnitText(u.division).toLowerCase() === targetParent
+    )
+    .map((u) => u.name);
 }
 
 /**
@@ -392,6 +503,13 @@ export function getEffectiveUserUnits(
   } else if (user.unit?.trim()) {
     // Ensure primary unit is always included in user's scope
     pushUnique(user.unit);
+  }
+  // Existing Kadept/Kadiv accounts whose scope includes parent unit Medical automatically
+  // include the 4 new Medical sub-units (IPD, OPD, Critical, MCU) alongside Medis.
+  if (isMedicalParentScopedManager(user)) {
+    for (const medUnit of getActiveSubUnitsForParent('Medical', masterUnits)) {
+      pushUnique(medUnit);
+    }
   }
   return result;
 }

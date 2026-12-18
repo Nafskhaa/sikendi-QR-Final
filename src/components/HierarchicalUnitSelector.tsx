@@ -5,17 +5,32 @@ import {
   ChevronDown,
   ChevronRight,
   Pencil,
+  Plus,
   Search,
   ShieldCheck,
   Star,
   Trash2,
 } from 'lucide-react';
 import type { HospitalUnit, UserRole } from '../types/qr';
+import { normalizeUnitText } from '../data/masterData';
 import {
   UNASSIGNED_PARENT_UNIT_LABEL,
   getParentUnitSelectionState,
   type UnitHierarchyGroup,
 } from '../utils/unitHierarchy';
+
+export interface QuickAddUnitInput {
+  name: string;
+  parentUnit: string;
+  isNewParent: boolean;
+}
+
+export interface QuickAddUnitResult {
+  ok: boolean;
+  unitName?: string;
+  parentUnit?: string;
+  error?: string;
+}
 
 interface HierarchicalUnitSelectorProps {
   role: UserRole;
@@ -28,7 +43,14 @@ interface HierarchicalUnitSelectorProps {
   onSelectAll: (allUnits: HospitalUnit[]) => void;
   onClearAll: () => void;
   idPrefix: string;
+  /** Only true for Admin QR; hides "+ Tambah Unit" for all other roles */
+  canAddUnit?: boolean;
+  /** Called when Admin QR submits the inline "+ Tambah Unit" panel */
+  onQuickAddUnit?: (input: QuickAddUnitInput) => QuickAddUnitResult;
 }
+
+const CREATE_NEW_PARENT_OPTION = '__CREATE_NEW_PARENT__' as const;
+const MAX_UNIT_NAME_LENGTH = 40;
 
 interface ParentCheckboxProps {
   id: string;
@@ -77,11 +99,103 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
   onSelectAll,
   onClearAll,
   idPrefix,
+  canAddUnit = false,
+  onQuickAddUnit,
 }) => {
   const isAllUnitsRole = role === 'admin_qr' || role === 'direktur';
   const isCascadeRole = role === 'kadep' || role === 'kadiv';
   const [searchQuery, setSearchQuery] = useState('');
   const [kanitHintParent, setKanitHintParent] = useState<string | null>(null);
+
+  // Inline "+ Tambah Unit" panel state (Admin QR only)
+  const existingParentOptions = useMemo(
+    () => groups.filter((g) => !g.isUnassignedGroup).map((g) => g.parentUnit),
+    [groups]
+  );
+  const [showAddUnitPanel, setShowAddUnitPanel] = useState(false);
+  const [newUnitNameInput, setNewUnitNameInput] = useState('');
+  const [selectedParentOption, setSelectedParentOption] = useState<string>(
+    () => existingParentOptions[0] ?? CREATE_NEW_PARENT_OPTION
+  );
+  const [newParentNameInput, setNewParentNameInput] = useState('');
+  const [addUnitError, setAddUnitError] = useState('');
+
+  const openAddUnitPanel = () => {
+    setShowAddUnitPanel((prev) => {
+      const next = !prev;
+      if (next) {
+        setAddUnitError('');
+        setNewUnitNameInput('');
+        setNewParentNameInput('');
+        setSelectedParentOption((curr) =>
+          curr && (curr === CREATE_NEW_PARENT_OPTION || existingParentOptions.includes(curr))
+            ? curr
+            : existingParentOptions[0] ?? CREATE_NEW_PARENT_OPTION
+        );
+      }
+      return next;
+    });
+  };
+
+  const closeAddUnitPanel = () => {
+    setShowAddUnitPanel(false);
+    setNewUnitNameInput('');
+    setNewParentNameInput('');
+    setAddUnitError('');
+  };
+
+  const handleSaveQuickAddUnit = () => {
+    if (!canAddUnit || !onQuickAddUnit) return;
+    setAddUnitError('');
+    const cleanName = normalizeUnitText(newUnitNameInput);
+    if (!cleanName) {
+      setAddUnitError('Nama unit wajib diisi.');
+      return;
+    }
+    if (cleanName.length > MAX_UNIT_NAME_LENGTH) {
+      setAddUnitError(`Nama unit maksimal ${MAX_UNIT_NAME_LENGTH} karakter.`);
+      return;
+    }
+    const isNewParent = selectedParentOption === CREATE_NEW_PARENT_OPTION;
+    const cleanParent = isNewParent
+      ? normalizeUnitText(newParentNameInput)
+      : normalizeUnitText(selectedParentOption);
+
+    if (!cleanParent) {
+      setAddUnitError(
+        isNewParent ? 'Nama unit induk baru wajib diisi.' : 'Unit induk wajib dipilih.'
+      );
+      return;
+    }
+    if (cleanParent.length > MAX_UNIT_NAME_LENGTH) {
+      setAddUnitError(`Nama unit induk maksimal ${MAX_UNIT_NAME_LENGTH} karakter.`);
+      return;
+    }
+
+    const res = onQuickAddUnit({
+      name: cleanName,
+      parentUnit: cleanParent,
+      isNewParent,
+    });
+    if (!res.ok) {
+      setAddUnitError(res.error ?? 'Gagal menambahkan unit baru.');
+      return;
+    }
+    const resolvedParent = res.parentUnit ?? cleanParent;
+    setExpandedParents((prev) => ({
+      ...prev,
+      [resolvedParent]: true,
+    }));
+    if (
+      searchQuery.trim() &&
+      !cleanName.toLowerCase().includes(searchQuery.trim().toLowerCase()) &&
+      !resolvedParent.toLowerCase().includes(searchQuery.trim().toLowerCase())
+    ) {
+      setSearchQuery('');
+    }
+    setSelectedParentOption(resolvedParent);
+    closeAddUnitPanel();
+  };
 
   // Track expanded parent units; auto-open any group that currently has selected sub-units
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>(() => {
@@ -245,7 +359,7 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
             <h4 className="text-xs sm:text-sm font-bold text-slate-900">
               1. Pilih Unit &amp; Divisi
             </h4>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -268,6 +382,22 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
               >
                 Hapus Semua
               </button>
+              {canAddUnit && onQuickAddUnit && (
+                <button
+                  type="button"
+                  onClick={openAddUnitPanel}
+                  aria-expanded={showAddUnitPanel}
+                  aria-controls={`${idPrefix}-quick-add-unit-panel`}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    showAddUnitPanel
+                      ? 'border-[#0065A4] bg-sky-50 text-[#004E82]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-[#0065A4]/40 hover:text-[#004E82]'
+                  }`}
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Tambah Unit</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -282,6 +412,131 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
               className="w-full rounded-lg border border-slate-200 bg-slate-50/60 pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0065A4] focus:bg-white focus:outline-none"
             />
           </div>
+
+          {canAddUnit && onQuickAddUnit && showAddUnitPanel && (
+            <div
+              id={`${idPrefix}-quick-add-unit-panel`}
+              role="region"
+              aria-label="Tambah unit baru"
+              className="rounded-xl border border-[#0065A4]/25 bg-sky-50/55 p-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[#004E82]">Tambah Unit Baru</p>
+                <span className="text-[10.5px] text-slate-500">Tersimpan permanen di Master Data Unit</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor={`${idPrefix}-new-unit-name`}
+                    className="block text-[11px] font-semibold text-slate-700"
+                  >
+                    Nama Unit *
+                  </label>
+                  <input
+                    id={`${idPrefix}-new-unit-name`}
+                    type="text"
+                    maxLength={MAX_UNIT_NAME_LENGTH}
+                    value={newUnitNameInput}
+                    onChange={(e) => {
+                      setNewUnitNameInput(e.target.value);
+                      if (addUnitError) setAddUnitError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleSaveQuickAddUnit();
+                      }
+                    }}
+                    placeholder="Contoh: Endoskopi"
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0065A4] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={`${idPrefix}-new-unit-parent`}
+                    className="block text-[11px] font-semibold text-slate-700"
+                  >
+                    Unit Induk *
+                  </label>
+                  <select
+                    id={`${idPrefix}-new-unit-parent`}
+                    value={selectedParentOption}
+                    onChange={(e) => {
+                      setSelectedParentOption(e.target.value);
+                      if (addUnitError) setAddUnitError('');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
+                  >
+                    {existingParentOptions.map((parentName) => (
+                      <option key={parentName} value={parentName}>
+                        {parentName}
+                      </option>
+                    ))}
+                    <option value={CREATE_NEW_PARENT_OPTION}>+ Buat unit induk baru</option>
+                  </select>
+                </div>
+              </div>
+
+              {selectedParentOption === CREATE_NEW_PARENT_OPTION && (
+                <div>
+                  <label
+                    htmlFor={`${idPrefix}-new-parent-name`}
+                    className="block text-[11px] font-semibold text-slate-700"
+                  >
+                    Nama Unit Induk Baru *
+                  </label>
+                  <input
+                    id={`${idPrefix}-new-parent-name`}
+                    type="text"
+                    maxLength={MAX_UNIT_NAME_LENGTH}
+                    value={newParentNameInput}
+                    onChange={(e) => {
+                      setNewParentNameInput(e.target.value);
+                      if (addUnitError) setAddUnitError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleSaveQuickAddUnit();
+                      }
+                    }}
+                    placeholder="Contoh: Pelayanan Khusus"
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0065A4] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {addUnitError && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700"
+                >
+                  {addUnitError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={closeAddUnitPanel}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveQuickAddUnit}
+                  className="rounded-lg bg-[#0065A4] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#004E82] transition-colors"
+                >
+                  Simpan
+                </button>
+              </div>
+            </div>
+          )}
 
           <div
             role="group"
@@ -511,7 +766,7 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
                         primaryUnit.trim().toLowerCase() === unitName.trim().toLowerCase();
                       return (
                         <div
-                          key={unitName}
+                          key={`${bucket.parentUnit}::${unitName}`}
                           className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border transition-colors ${
                             isPrimary
                               ? 'border-emerald-200/90 bg-emerald-50/75'

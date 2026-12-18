@@ -41,6 +41,8 @@ export function areUnitBreakdownRowsEqual(
     const b = next[i];
     if (
       a.unit !== b.unit ||
+      a.unitId !== b.unitId ||
+      a.displayLabel !== b.displayLabel ||
       a.Aktif !== b.Aktif ||
       a.Perhatian !== b.Perhatian ||
       a.Proses !== b.Proses ||
@@ -62,10 +64,11 @@ const UnitBreakdownTooltipContent: React.FC<TooltipContentProps> = React.memo(
     if (!active || !payload || payload.length === 0) return null;
     const row = payload[0]?.payload;
     if (!row) return null;
+    const label = row.displayLabel || row.unit;
     return (
       <div className="rounded-[18px] border border-white/95 bg-white/96 backdrop-blur-xl px-3.5 py-2.5 shadow-[0_14px_32px_rgba(0,101,164,0.16)] text-xs space-y-1.5 min-w-[210px]">
         <p className="font-bold text-slate-900">
-          {row.unit}: {row.total} dokumen
+          {label}: {row.total === 0 ? 'Belum ada dokumen (0)' : `${row.total} dokumen`}
         </p>
         <p className="text-[11px] text-slate-500">
           (Aktif {row.Aktif}, Perhatian {row.Perhatian}, Proses {row.Proses})
@@ -100,7 +103,7 @@ const UnitBreakdownTooltipContent: React.FC<TooltipContentProps> = React.memo(
           </div>
         </div>
         <p className="pt-1 text-[10.5px] font-semibold text-[#0065A4]">
-          Klik untuk buka Files Unit {row.unit} →
+          Klik untuk buka Files {label} →
         </p>
       </div>
     );
@@ -112,37 +115,39 @@ interface YAxisTickProps {
   x?: number | string;
   y?: number | string;
   payload?: { value?: string };
-  rowByUnit: Map<HospitalUnit, UnitBreakdownChartRow>;
+  rowByKey: Map<string, UnitBreakdownChartRow>;
   onSelectUnit: (unit: HospitalUnit) => void;
 }
 
 const UnitYAxisTick: React.FC<YAxisTickProps> = React.memo(
-  ({ x, y, payload, rowByUnit, onSelectUnit }) => {
+  ({ x, y, payload, rowByKey, onSelectUnit }) => {
     const posX = Number(x ?? 0);
     const posY = Number(y ?? 0);
-    const unitName = String(payload?.value ?? '') as HospitalUnit;
-    const displayLabel = unitName.length > 20 ? `${unitName.slice(0, 19)}…` : unitName;
-    const rowMeta = rowByUnit.get(unitName);
+    const tickKey = String(payload?.value ?? '');
+    const rowMeta = rowByKey.get(tickKey);
+    const fullLabel = rowMeta?.displayLabel || rowMeta?.unit || tickKey;
+    const targetUnit = (rowMeta?.unit ?? tickKey) as HospitalUnit;
+    const displayLabel = fullLabel.length > 24 ? `${fullLabel.slice(0, 23)}…` : fullLabel;
 
     return (
       <g
         transform={`translate(${posX},${posY})`}
         role="button"
         tabIndex={0}
-        aria-label={`Buka dokumen Unit ${unitName}`}
+        aria-label={`Buka dokumen ${fullLabel}`}
         style={CURSOR_POINTER_STYLE}
         onClick={(e) => {
           e.stopPropagation();
-          onSelectUnit(unitName);
+          onSelectUnit(targetUnit);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onSelectUnit(unitName);
+            onSelectUnit(targetUnit);
           }
         }}
       >
-        <title>{unitName}</title>
+        <title>{fullLabel}</title>
         <text
           x={-8}
           y={0}
@@ -255,13 +260,22 @@ const UnitBreakdownChartCardInner: React.FC<UnitBreakdownChartCardProps> = ({
     onSelectUnitRef.current(unit);
   }, []);
 
-  const rowByUnit = useMemo(() => {
-    const map = new Map<HospitalUnit, UnitBreakdownChartRow>();
-    for (const row of data) {
-      map.set(row.unit, row);
+  const chartData = useMemo(
+    () =>
+      data.map((row) => ({
+        ...row,
+        chartAxisKey: row.displayLabel || row.unit,
+      })),
+    [data]
+  );
+
+  const rowByKey = useMemo(() => {
+    const map = new Map<string, UnitBreakdownChartRow>();
+    for (const row of chartData) {
+      map.set(row.chartAxisKey, row);
     }
     return map;
-  }, [data]);
+  }, [chartData]);
 
   const chartHeightStyle = useMemo<React.CSSProperties>(
     () => ({ height: `${Math.max(320, data.length * 36)}px` }),
@@ -310,11 +324,11 @@ const UnitBreakdownChartCardInner: React.FC<UnitBreakdownChartCardProps> = ({
         x={props.x}
         y={props.y}
         payload={props.payload}
-        rowByUnit={rowByUnit}
+        rowByKey={rowByKey}
         onSelectUnit={stableSelectUnit}
       />
     ),
-    [rowByUnit, stableSelectUnit]
+    [rowByKey, stableSelectUnit]
   );
 
   const renderTooltipContent = useCallback(
@@ -434,7 +448,7 @@ const UnitBreakdownChartCardInner: React.FC<UnitBreakdownChartCardProps> = ({
           <ResponsiveContainer width="100%" height="100%">
             <BarChart
               layout="vertical"
-              data={data}
+              data={chartData}
               margin={CHART_MARGIN}
               barCategoryGap="22%"
               onClick={handleChartClick}
@@ -454,8 +468,8 @@ const UnitBreakdownChartCardInner: React.FC<UnitBreakdownChartCardProps> = ({
               />
               <YAxis
                 type="category"
-                dataKey="unit"
-                width={148}
+                dataKey="chartAxisKey"
+                width={172}
                 interval={0}
                 axisLine={AXIS_LINE_STYLE}
                 tickLine={false}

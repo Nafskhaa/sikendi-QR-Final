@@ -274,6 +274,11 @@ export interface SpoFormValidationInput {
   isAdminQr?: boolean;
   numberingMode?: 'auto' | 'manual';
   manualDocNumber?: string;
+  revisionNumber?: string;
+  level?: string;
+  spoCategory?: string;
+  manualNumberError?: string;
+  autoBankFullError?: string;
 }
 
 export function validateSpoFormForReview(input: SpoFormValidationInput): DocumentValidationResult {
@@ -285,12 +290,36 @@ export function validateSpoFormForReview(input: SpoFormValidationInput): Documen
   if (!isFilled(input.picInputName)) {
     missing.push({ key: 'picInputName', label: 'PIC Penginput Dokumen', step: 'identitas' });
   }
-  if (input.isAdminQr && input.numberingMode === 'manual' && !isFilled(input.manualDocNumber)) {
+  if (input.isAdminQr && input.numberingMode === 'auto' && isFilled(input.autoBankFullError)) {
     missing.push({
-      key: 'manualDocNumber',
-      label: 'Nomor SPO (Mode Manual)',
+      key: 'spoDocNumber',
+      label: 'Nomor SPO (Bank Nomor)',
       step: 'identitas',
     });
+  }
+  if (input.isAdminQr && input.numberingMode === 'manual') {
+    if (!isFilled(input.manualDocNumber)) {
+      missing.push({
+        key: 'manualDocNumber',
+        label: 'Nomor SPO (Mode Manual)',
+        step: 'identitas',
+      });
+    } else if (isFilled(input.manualNumberError)) {
+      missing.push({
+        key: 'manualDocNumber',
+        label: 'Nomor SPO (Mode Manual)',
+        step: 'identitas',
+      });
+    }
+  }
+  if (input.revisionNumber !== undefined && !isFilled(input.revisionNumber)) {
+    missing.push({ key: 'revisionNumber', label: 'Nomor Revisi', step: 'identitas' });
+  }
+  if (input.level !== undefined && !isFilled(input.level)) {
+    missing.push({ key: 'level', label: 'Tingkat Dokumen', step: 'identitas' });
+  }
+  if (input.spoCategory !== undefined && !isFilled(input.spoCategory)) {
+    missing.push({ key: 'spoCategory', label: 'Kategori SPO', step: 'identitas' });
   }
   if (!isFilled(input.issueDate)) {
     missing.push({ key: 'issueDate', label: 'Tanggal Terbit', step: 'identitas' });
@@ -452,6 +481,9 @@ export function validateDocumentForReview(
       procedure: spo.procedure,
       relatedUnits: spo.relatedUnits,
       tags: doc.tags,
+      revisionNumber: spo.revisionNumber,
+      level: spo.level,
+      spoCategory: spo.spoCategory,
     });
     if (!spoCheck.ok) return spoCheck;
 

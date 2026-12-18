@@ -122,8 +122,9 @@ function addYearsIso(isoDate: string, years: number): string {
   const parts = isoDate.split('-').map(Number);
   if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return '2029-01-01';
   const y = parts[0] + years;
+  const maxDayInMonth = new Date(Date.UTC(y, parts[1], 0)).getUTCDate();
   const m = String(parts[1]).padStart(2, '0');
-  const d = String(Math.min(parts[2], 28)).padStart(2, '0');
+  const d = String(Math.min(parts[2], maxDayInMonth)).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 

@@ -142,8 +142,9 @@ export function sanitizeFirestoreId(raw: string, fallbackPrefix = 'rec'): string
 }
 
 function clampString(val: unknown, maxLen: number, fallback = ''): string {
-  const str = typeof val === 'string' ? val.trim() : fallback;
-  return str.slice(0, maxLen);
+  const trimmed = typeof val === 'string' ? val.trim() : '';
+  const resolved = trimmed.length > 0 ? trimmed : fallback;
+  return resolved.slice(0, maxLen);
 }
 
 function clampStringList(list: unknown, maxItems: number, maxItemLen = 80): string[] {
@@ -380,10 +381,10 @@ function mapDocToUserAccount(id: string, data: Record<string, unknown>): UserAcc
         ? clampString(data.parent_unit, 80)
         : undefined,
     parentUnits: Array.isArray(data.parentUnits)
-      ? clampStringList(data.parentUnits, 15)
+      ? clampStringList(data.parentUnits, 30)
       : undefined,
     managedUnits: Array.isArray(data.managedUnits)
-      ? clampStringList(data.managedUnits, 40)
+      ? clampStringList(data.managedUnits, 120)
       : undefined,
     active: data.active !== false,
     authUid: typeof data.authUid === 'string' && data.authUid ? data.authUid : undefined,
@@ -437,6 +438,9 @@ export async function resolveFirebasePortalIdentity(
           errorCode: 'ACCOUNT_INACTIVE',
           error: 'Akun Anda sedang dinonaktifkan oleh Admin QR.',
         };
+      }
+      if (staffData.active !== false && staffData.role === 'admin_qr') {
+        isAdminUser = true;
       }
       const linkedAccountId =
         typeof staffData.accountId === 'string' ? staffData.accountId.trim() : '';
@@ -498,15 +502,35 @@ export async function resolveFirebasePortalIdentity(
       };
     }
 
-    // Ensure /staff_directory/{uid} is bound & synchronized when user is verified or admin
-    if (isEmailVerified || isAdminUser) {
+    // Ensure /staff_directory/{uid} is bound & synchronized when user is verified, UID-bound, or admin
+    const isUidBoundAccount = Boolean(matchedAccount.authUid && matchedAccount.authUid === fbUser.uid);
+    if (isEmailVerified || isAdminUser || isUidBoundAccount) {
       const staffPath = `staff_directory/${fbUser.uid}`;
       try {
         const staffRef = doc(db, 'staff_directory', fbUser.uid);
         const existingStaff = await getDoc(staffRef);
+        const expandedMedicalUnits =
+          isAdminUser &&
+          (matchedAccount.role === 'kadep' || matchedAccount.role === 'kadiv') &&
+          ((matchedAccount.parent_unit ?? '').trim().toLowerCase() === 'medical' ||
+            (matchedAccount.parentUnits ?? []).some(
+              (p) => p.trim().toLowerCase() === 'medical'
+            ) ||
+            matchedAccount.unit.trim().toLowerCase() === 'medis' ||
+            (matchedAccount.managedUnits ?? []).some(
+              (u) => u.trim().toLowerCase() === 'medis'
+            ))
+            ? ['Medis', 'IPD', 'OPD', 'Critical', 'MCU']
+            : [];
+        const mergedManaged = Array.from(
+          new Set([
+            ...(matchedAccount.managedUnits ?? []),
+            ...expandedMedicalUnits,
+          ])
+        );
         const staffManagedUnits =
-          matchedAccount.managedUnits && matchedAccount.managedUnits.length > 0
-            ? clampStringList(matchedAccount.managedUnits, 40)
+          mergedManaged.length > 0
+            ? clampStringList(mergedManaged, 120)
             : undefined;
         const staffParentUnit =
           typeof matchedAccount.parent_unit === 'string' && matchedAccount.parent_unit.trim()
@@ -547,6 +571,24 @@ export async function resolveFirebasePortalIdentity(
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, staffPath);
+      }
+
+      if (matchedAccount.role === 'admin_qr' && !isAdminUser) {
+        isAdminUser = true;
+        try {
+          const adminRef = doc(db, 'admins', fbUser.uid);
+          const existingAdmin = await getDoc(adminRef);
+          if (!existingAdmin.exists()) {
+            await setDoc(adminRef, {
+              uid: fbUser.uid,
+              email: clampString(matchedAccount.email, 160, email || 'admin.qr@mayapadahospital.com').toLowerCase(),
+              grantedByUid: fbUser.uid,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal: active admin_qr staff_directory entry already grants isAdmin()
+        }
       }
     }
 
@@ -705,11 +747,25 @@ async function syncStaffAndAdminBindings(
   previousAuthUid?: string
 ): Promise<void> {
   const safeAccountId = sanitizeFirestoreId(account.id, 'usr');
+  const expandedMedicalForStaff =
+    (account.role === 'kadep' || account.role === 'kadiv') &&
+    ((account.parent_unit ?? '').trim().toLowerCase() === 'medical' ||
+      (account.parentUnits ?? []).some((p) => p.trim().toLowerCase() === 'medical') ||
+      account.unit.trim().toLowerCase() === 'medis' ||
+      (account.managedUnits ?? []).some((u) => u.trim().toLowerCase() === 'medis'))
+      ? ['Medis', 'IPD', 'OPD', 'Critical', 'MCU']
+      : [];
+  const mergedStaffUnits = Array.from(
+    new Set([
+      ...(Array.isArray(account.managedUnits) ? account.managedUnits : []),
+      ...expandedMedicalForStaff,
+    ])
+  );
   const managedUnits =
-    Array.isArray(account.managedUnits) && account.managedUnits.length > 0
-      ? clampStringList(account.managedUnits, 40)
+    mergedStaffUnits.length > 0
+      ? clampStringList(mergedStaffUnits, 120)
       : account.role === 'kadep' || account.role === 'kadiv'
-      ? clampStringList([account.unit], 40)
+      ? clampStringList([account.unit], 120)
       : undefined;
   const safeParentUnit =
     typeof account.parent_unit === 'string' && account.parent_unit.trim()
@@ -805,9 +861,9 @@ export async function saveFirestoreAccount(
   const ref = doc(db, 'portal_accounts', accountId);
   const managedUnits =
     Array.isArray(account.managedUnits) && account.managedUnits.length > 0
-      ? clampStringList(account.managedUnits, 40)
+      ? clampStringList(account.managedUnits, 120)
       : account.role === 'kadep' || account.role === 'kadiv'
-      ? clampStringList([account.unit], 40)
+      ? clampStringList([account.unit], 120)
       : undefined;
   const safeParentUnit =
     typeof account.parent_unit === 'string' && account.parent_unit.trim()
@@ -815,7 +871,7 @@ export async function saveFirestoreAccount(
       : undefined;
   const safeParentUnits =
     Array.isArray(account.parentUnits) && account.parentUnits.length > 0
-      ? clampStringList(account.parentUnits, 15)
+      ? clampStringList(account.parentUnits, 30)
       : safeParentUnit
       ? [safeParentUnit]
       : undefined;
@@ -949,8 +1005,8 @@ export async function listFirestoreUnits(isAdminUser: boolean): Promise<UnitMast
   const path = 'portal_units';
   try {
     const q = isAdminUser
-      ? query(collection(db, path), limit(100))
-      : query(collection(db, path), where('active', '==', true), limit(100));
+      ? query(collection(db, path), limit(200))
+      : query(collection(db, path), where('active', '==', true), limit(200));
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
@@ -965,6 +1021,41 @@ export async function listFirestoreUnits(isAdminUser: boolean): Promise<UnitMast
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeFirestoreUnits(
+  isAdminUser: boolean,
+  onUpdate: (units: UnitMasterEntry[]) => void
+): () => void {
+  if (!auth.currentUser) return () => {};
+  const path = 'portal_units';
+  const q = isAdminUser
+    ? query(collection(db, path), limit(200))
+    : query(collection(db, path), where('active', '==', true), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const units: UnitMasterEntry[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: clampString(data.name, 80, d.id),
+          code: clampString(data.code, 24, 'UNIT'),
+          division:
+            typeof data.division === 'string' && data.division ? data.division : undefined,
+          active: data.active !== false,
+        };
+      });
+      onUpdate(units);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Non-fatal real-time listener error; hydrated units remain active
+      }
+    }
+  );
 }
 
 export async function saveFirestoreUnit(unit: UnitMasterEntry): Promise<void> {
@@ -1130,10 +1221,52 @@ export async function saveFirestoreDocumentMetadata(
   const ref = doc(db, 'portal_documents', safeId);
   const noNumCat = docItem.category === 'Program Kerja' || docItem.category === 'Laporan Evaluasi';
   const normalizedDocNum = noNumCat ? '' : clampString(docItem.docNumber, 120, 'DRAFT');
+  const contributorStages = new Set([
+    'draft',
+    'kadep_review',
+    'kadiv_review',
+    'qr_review',
+    'ready_to_print',
+    'pending_verification',
+  ]);
+  const validDocumentYear =
+    typeof docItem.documentYear === 'number' &&
+    Number.isFinite(docItem.documentYear) &&
+    docItem.documentYear >= 2000 &&
+    docItem.documentYear <= 2100
+      ? Math.trunc(docItem.documentYear)
+      : undefined;
 
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const existingStage = typeof existingData.stage === 'string' ? existingData.stage : '';
+      const existingOwnerUid =
+        typeof existingData.ownerUid === 'string' ? existingData.ownerUid : '';
+
+      if (!isAdminUser) {
+        if (existingStage === 'archived') {
+          return;
+        }
+        const canUseTier2 =
+          contributorStages.has(existingStage) &&
+          existingOwnerUid === uid &&
+          contributorStages.has(docItem.stage);
+        if (!canUseTier2) {
+          const tier3Patch: Record<string, unknown> = {
+            lastReviewedAt: clampString(docItem.lastReviewedAt, 32, ''),
+            socialized: Boolean(docItem.socialized),
+            updatedAt: serverTimestamp(),
+          };
+          if (docItem.socializationStatus) {
+            tier3Patch.socializationStatus = docItem.socializationStatus;
+          }
+          await updateDoc(ref, tier3Patch);
+          return;
+        }
+      }
+
       const patch: Record<string, unknown> = {
         title: clampString(docItem.title, 240, 'Dokumen'),
         description: clampString(docItem.description, 2000, ''),
@@ -1153,8 +1286,8 @@ export async function saveFirestoreDocumentMetadata(
       if (docItem.pdfFileName) {
         patch.pdfFileName = clampString(docItem.pdfFileName, 240);
       }
-      if (typeof docItem.documentYear === 'number') {
-        patch.documentYear = docItem.documentYear;
+      if (validDocumentYear !== undefined) {
+        patch.documentYear = validDocumentYear;
       }
       if (typeof docItem.hasUploadedPdf === 'boolean') {
         patch.hasUploadedPdf = docItem.hasUploadedPdf;
@@ -1169,7 +1302,7 @@ export async function saveFirestoreDocumentMetadata(
           : Math.max(0, Math.min(999999, Number(docItem.sequenceNumber || 0)));
         patch.category = docItem.category;
         patch.unit = clampString(docItem.unit, 80, 'QR');
-        patch.inputType = docItem.inputType || 'upload';
+        patch.inputType = docItem.inputType || 'baru';
         patch.visibility = 'hospital_staff';
         patch.lastReviewedAt = clampString(docItem.lastReviewedAt, 32, '');
         patch.distributed = Boolean(docItem.distributed);
@@ -1177,6 +1310,9 @@ export async function saveFirestoreDocumentMetadata(
       }
       await updateDoc(ref, patch);
     } else {
+      if (!isAdminUser && !contributorStages.has(docItem.stage)) {
+        return;
+      }
       const payload: Record<string, unknown> = {
         id: safeId,
         docNumber: normalizedDocNum,
@@ -1187,7 +1323,7 @@ export async function saveFirestoreDocumentMetadata(
         category: docItem.category,
         unit: clampString(docItem.unit, 80, 'QR'),
         version: clampString(docItem.version, 32, 'v1.0'),
-        inputType: docItem.inputType || 'upload',
+        inputType: docItem.inputType || 'baru',
         description: clampString(docItem.description, 2000, ''),
         tags: clampStringList(docItem.tags, 25),
         stage: docItem.stage,
@@ -1203,8 +1339,8 @@ export async function saveFirestoreDocumentMetadata(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (typeof docItem.documentYear === 'number') {
-        payload.documentYear = docItem.documentYear;
+      if (validDocumentYear !== undefined) {
+        payload.documentYear = validDocumentYear;
       }
       if (typeof docItem.hasUploadedPdf === 'boolean') {
         payload.hasUploadedPdf = docItem.hasUploadedPdf;
@@ -1490,7 +1626,34 @@ export async function saveFirestoreDocumentReview(
   const safeId = sanitizeFirestoreId(review.id, 'rev');
   const docPath = `document_reviews/${safeId}`;
   const ref = doc(db, 'document_reviews', safeId);
+  const safeFormFile = clampString(review.formFileName, 240, '');
+  const safeRevisionFile = clampString(review.revisionFileName, 240, '');
+  const safeApprovedPdf = clampString(review.approvedPdfFileName, 240, '');
+  const safeChangeDesc = clampString(review.changeDescription, 1500, '');
+  const safeQrApprovedBy = clampString(review.qrApprovedBy, 120, '');
+  const safeQrApprovedAt = clampString(review.qrApprovedAt, 48, '');
+  const safeQrFollowUpNote = clampString(review.qrFollowUpNote, 500, '');
+
   try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const patch: Record<string, unknown> = {
+        notes: clampString(review.notes ?? '', 1500, ''),
+        recommendation: clampString(review.recommendation ?? '', 1500, ''),
+        updatedAt: serverTimestamp(),
+      };
+      if (review.workflowStatus) patch.workflowStatus = review.workflowStatus;
+      if (review.qrDecision) patch.qrDecision = review.qrDecision;
+      if (safeQrApprovedBy) patch.qrApprovedBy = safeQrApprovedBy;
+      if (safeQrApprovedAt) patch.qrApprovedAt = safeQrApprovedAt;
+      if (safeQrFollowUpNote) patch.qrFollowUpNote = safeQrFollowUpNote;
+      if (review.statusAfterApproval) patch.statusAfterApproval = review.statusAfterApproval;
+      if (safeApprovedPdf) patch.approvedPdfFileName = safeApprovedPdf;
+      if (safeFormFile) patch.formFileName = safeFormFile;
+      await updateDoc(ref, patch);
+      return;
+    }
+
     const payload: Record<string, unknown> = {
       id: safeId,
       docId: clampString(review.docId, 120, 'doc'),
@@ -1501,20 +1664,28 @@ export async function saveFirestoreDocumentReview(
       reviewDate: clampString(review.reviewDate, 32, new Date().toISOString().slice(0, 10)),
       reviewerName: clampString(review.reviewerName, 120, 'Reviewer'),
       reviewerTitle: clampString(review.reviewerTitle, 120, 'Staf MHKN'),
-      reviewerRole: review.reviewerRole,
+      reviewerRole: review.reviewerRole || 'kanit',
       matchesCurrentCondition: Boolean(review.matchesCurrentCondition),
       matchesLatestRegulation: Boolean(review.matchesLatestRegulation),
       outcome: review.outcome,
       notes: clampString(review.notes ?? '', 1500, ''),
       recommendation: clampString(review.recommendation ?? '', 1500, ''),
-      formFileName: clampString(review.formFileName, 240, ''),
       submittedAt: clampString(review.submittedAt, 48, new Date().toISOString()),
       ownerUid: uid,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     };
-    if (review.revisionFileName) {
-      payload.revisionFileName = clampString(review.revisionFileName, 240);
-    }
+    if (safeChangeDesc) payload.changeDescription = safeChangeDesc;
+    if (safeFormFile) payload.formFileName = safeFormFile;
+    if (safeRevisionFile) payload.revisionFileName = safeRevisionFile;
+    if (safeApprovedPdf) payload.approvedPdfFileName = safeApprovedPdf;
+    if (review.workflowStatus) payload.workflowStatus = review.workflowStatus;
+    if (review.qrDecision) payload.qrDecision = review.qrDecision;
+    if (safeQrApprovedBy) payload.qrApprovedBy = safeQrApprovedBy;
+    if (safeQrApprovedAt) payload.qrApprovedAt = safeQrApprovedAt;
+    if (safeQrFollowUpNote) payload.qrFollowUpNote = safeQrFollowUpNote;
+    if (review.statusAfterApproval) payload.statusAfterApproval = review.statusAfterApproval;
+
     await setDoc(ref, payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, docPath);

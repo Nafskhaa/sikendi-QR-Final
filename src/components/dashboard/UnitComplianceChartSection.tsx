@@ -37,7 +37,9 @@ import {
   type DocumentAuditEntry,
   type HospitalDocument,
   type HospitalUnit,
+  type UnitMasterEntry,
 } from '../../types/qr';
+import { DEFAULT_MASTER_UNITS, formatUnitWithParentLabel } from '../../data/masterData';
 import {
   buildUnitComplianceChartData,
   buildUnitComplianceRanking,
@@ -54,6 +56,7 @@ interface UnitComplianceChartSectionProps {
   auditLogs?: DocumentAuditEntry[];
   refDate: Date;
   scopedUnits?: HospitalUnit[];
+  masterUnits?: UnitMasterEntry[];
   onOpenUnitFiles: (unit: HospitalUnit) => void;
   onOpenDocument: (docId: string) => void;
   onOpenAccreditation?: () => void;
@@ -113,10 +116,13 @@ export const UnitComplianceChartSection: React.FC<UnitComplianceChartSectionProp
   auditLogs = [],
   refDate,
   scopedUnits = HOSPITAL_UNITS,
+  masterUnits = DEFAULT_MASTER_UNITS,
   onOpenUnitFiles,
   onOpenDocument,
   onOpenAccreditation,
 }) => {
+  const formatUnitLabel = (unitName: HospitalUnit) =>
+    formatUnitWithParentLabel(unitName, masterUnits);
   const [rankingTab, setRankingTab] = useState<'top' | 'bottom'>('top');
   const [period, setPeriod] = useState<ComplianceRankingPeriod>('month');
   const [unitFilter, setUnitFilter] = useState<HospitalUnit | 'ALL'>('ALL');
@@ -267,7 +273,7 @@ export const UnitComplianceChartSection: React.FC<UnitComplianceChartSectionProp
               <option value="ALL">Semua Unit ({scopedUnits.length})</option>
               {scopedUnits.map((u) => (
                 <option key={u} value={u}>
-                  Unit {u}
+                  {formatUnitLabel(u)}
                 </option>
               ))}
             </select>
@@ -480,9 +486,9 @@ export const UnitComplianceChartSection: React.FC<UnitComplianceChartSectionProp
                       </span>
 
                       {/* Unit Name */}
-                      <div className="w-28 sm:w-36 shrink-0 min-w-0">
+                      <div className="w-36 sm:w-44 shrink-0 min-w-0">
                         <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                          {row.unit}
+                          {formatUnitLabel(row.unit)}
                         </p>
                         <p className="text-[10.5px] text-slate-500 truncate">
                           {row.compliantCount}/{row.mandatoryCount} wajib terpenuhi
@@ -689,7 +695,7 @@ export const UnitComplianceChartSection: React.FC<UnitComplianceChartSectionProp
                     className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:border-[#0065A4]/40 hover:text-[#0065A4] transition-colors shadow-2xs"
                   >
                     <span className="w-2 h-2 rounded-full bg-slate-300" />
-                    <span className="font-semibold">{row.unit}</span>
+                    <span className="font-semibold">{formatUnitLabel(row.unit)}</span>
                     <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                       {row.mandatoryCount > 0
                         ? `${row.compliantCount}/${row.mandatoryCount} wajib`
@@ -762,7 +768,7 @@ export const UnitComplianceChartSection: React.FC<UnitComplianceChartSectionProp
                         <YAxis
                           type="category"
                           dataKey="unit"
-                          width={126}
+                          width={162}
                           interval={0}
                           axisLine={{ stroke: 'rgba(148,163,184,0.35)', strokeWidth: 1 }}
                           tickLine={false}
@@ -770,16 +776,17 @@ export const UnitComplianceChartSection: React.FC<UnitComplianceChartSectionProp
                             const x = Number(props.x ?? 0);
                             const y = Number(props.y ?? 0);
                             const unitName = String(props.payload?.value ?? '') as HospitalUnit;
+                            const fullLabel = formatUnitLabel(unitName);
                             const rowMeta = displayedFullRows.find((r) => r.unit === unitName);
                             const isSelected = selectedFullUnit === unitName;
                             const label =
-                              unitName.length > 17 ? `${unitName.slice(0, 16)}…` : unitName;
+                              fullLabel.length > 22 ? `${fullLabel.slice(0, 21)}…` : fullLabel;
                             return (
                               <g
                                 transform={`translate(${x},${y})`}
                                 role="button"
                                 tabIndex={0}
-                                aria-label={`Lihat rincian kepatuhan Unit ${unitName}`}
+                                aria-label={`Lihat rincian kepatuhan ${fullLabel}`}
                                 style={{ cursor: 'pointer' }}
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -792,7 +799,7 @@ export const UnitComplianceChartSection: React.FC<UnitComplianceChartSectionProp
                                   }
                                 }}
                               >
-                                <title>{unitName}</title>
+                                <title>{fullLabel}</title>
                                 <text
                                   x={-8}
                                   y={0}

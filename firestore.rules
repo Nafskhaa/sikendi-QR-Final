@@ -43,18 +43,9 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
-    }
-
     function isBootstrappedAdmin() {
       return isVerifiedUser()
         && verifiedEmailLower() in ['ratna.indriatna@gmail.com', 'nafisarahmat03@gmail.com'];
-    }
-
-    function isAdmin() {
-      return isBootstrappedAdmin()
-        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
     function staffProfile() {
@@ -65,6 +56,12 @@ service cloud.firestore {
       return isSignedIn()
         && exists(/databases/$(database)/documents/staff_directory/$(request.auth.uid))
         && staffProfile().active == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isActiveStaff() && staffProfile().role == 'admin_qr');
     }
 
     function isDirektur() {
@@ -117,7 +114,7 @@ service cloud.firestore {
     }
 
     function isPreNumberingCategory(cat) {
-      return cat is string && cat in ['Pedoman', 'Panduan', 'SK'];
+      return cat is string && cat in ['Kebijakan', 'Pedoman', 'Panduan', 'SK'];
     }
 
     function isValidDocStage(stage) {
@@ -127,6 +124,7 @@ service cloud.firestore {
         'kadiv_review',
         'qr_review',
         'ready_to_print',
+        'pending_verification',
         'evaluation',
         'archived'
       ];
@@ -138,7 +136,8 @@ service cloud.firestore {
         'kadep_review',
         'kadiv_review',
         'qr_review',
-        'ready_to_print'
+        'ready_to_print',
+        'pending_verification'
       ];
     }
 
@@ -190,8 +189,8 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
         && (!('parent_unit' in data) || (data.parent_unit is string && data.parent_unit.size() >= 1 && data.parent_unit.size() <= 80))
-        && (!('parentUnits' in data) || isValidStringList(data.parentUnits, 15))
-        && (!('managedUnits' in data) || isValidStringList(data.managedUnits, 40))
+        && (!('parentUnits' in data) || isValidStringList(data.parentUnits, 30))
+        && (!('managedUnits' in data) || isValidStringList(data.managedUnits, 120))
         && data.active is bool
         && (!('authUid' in data) || isValidId(data.authUid))
         && (!('authProvider' in data) || isValidAuthProvider(data.authProvider))
@@ -211,7 +210,7 @@ service cloud.firestore {
         && isValidRole(data.role)
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
         && (!('parent_unit' in data) || (data.parent_unit is string && data.parent_unit.size() >= 1 && data.parent_unit.size() <= 80))
-        && (!('managedUnits' in data) || isValidStringList(data.managedUnits, 40))
+        && (!('managedUnits' in data) || isValidStringList(data.managedUnits, 120))
         && data.active is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -236,13 +235,16 @@ service cloud.firestore {
           'id', 'docId', 'docNumber', 'docTitle', 'unit', 'reviewYear', 'reviewDate',
           'reviewerName', 'reviewerTitle', 'reviewerRole', 'matchesCurrentCondition',
           'matchesLatestRegulation', 'outcome', 'notes', 'recommendation',
-          'formFileName', 'submittedAt', 'ownerUid', 'createdAt'
+          'submittedAt', 'ownerUid', 'createdAt'
         ])
         && data.keys().hasOnly([
           'id', 'docId', 'docNumber', 'docTitle', 'unit', 'reviewYear', 'reviewDate',
           'reviewerName', 'reviewerTitle', 'reviewerRole', 'matchesCurrentCondition',
           'matchesLatestRegulation', 'outcome', 'notes', 'recommendation',
-          'formFileName', 'revisionFileName', 'submittedAt', 'ownerUid', 'createdAt'
+          'changeDescription', 'formFileName', 'revisionFileName', 'approvedPdfFileName',
+          'workflowStatus', 'qrDecision', 'qrApprovedBy', 'qrApprovedAt',
+          'qrFollowUpNote', 'statusAfterApproval', 'submittedAt', 'ownerUid',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == reviewId
@@ -257,14 +259,39 @@ service cloud.firestore {
         && isValidRole(data.reviewerRole)
         && data.matchesCurrentCondition is bool
         && data.matchesLatestRegulation is bool
-        && data.outcome is string && data.outcome in ['masih_berlaku', 'perlu_revisi', 'perlu_pembaruan_3_tahun']
+        && data.outcome is string
+        && data.outcome in [
+          'tidak_perlu_perubahan',
+          'perlu_pembaruan',
+          'perlu_revisi',
+          'masih_berlaku',
+          'perlu_pembaruan_3_tahun'
+        ]
         && data.notes is string && data.notes.size() <= 1500
         && data.recommendation is string && data.recommendation.size() <= 1500
-        && data.formFileName is string && data.formFileName.size() >= 1 && data.formFileName.size() <= 240
+        && (!('changeDescription' in data) || (data.changeDescription is string && data.changeDescription.size() <= 1500))
+        && (!('formFileName' in data) || (data.formFileName is string && data.formFileName.size() <= 240))
         && (!('revisionFileName' in data) || (data.revisionFileName is string && data.revisionFileName.size() <= 240))
+        && (!('approvedPdfFileName' in data) || (data.approvedPdfFileName is string && data.approvedPdfFileName.size() <= 240))
+        && (
+          !('workflowStatus' in data)
+          || (data.workflowStatus is string && data.workflowStatus in ['menunggu_kadep_kadiv', 'menunggu_approval_qr', 'disetujui_qr', 'perlu_tindak_lanjut'])
+        )
+        && (
+          !('qrDecision' in data)
+          || (data.qrDecision is string && data.qrDecision in ['pending', 'approved', 'follow_up'])
+        )
+        && (!('qrApprovedBy' in data) || (data.qrApprovedBy is string && data.qrApprovedBy.size() <= 120))
+        && (!('qrApprovedAt' in data) || (data.qrApprovedAt is string && data.qrApprovedAt.size() <= 48))
+        && (!('qrFollowUpNote' in data) || (data.qrFollowUpNote is string && data.qrFollowUpNote.size() <= 500))
+        && (
+          !('statusAfterApproval' in data)
+          || (data.statusAfterApproval is string && data.statusAfterApproval in ['berlaku', 'expired'])
+        )
         && data.submittedAt is string && data.submittedAt.size() >= 10 && data.submittedAt.size() <= 48
         && isValidId(data.ownerUid)
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidPortalSetting(data, settingId) {
@@ -310,7 +337,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
         && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
-        && data.inputType is string && data.inputType in ['upload', 'builder', 'blank_form']
+        && data.inputType is string && data.inputType in ['baru', 'migrasi', 'upload', 'builder', 'blank_form']
         && data.description is string && data.description.size() <= 2000
         && isValidStringList(data.tags, 25)
         && isValidDocStage(data.stage)
@@ -501,7 +528,7 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            isVerifiedOwner(userId)
+            isOwner(userId)
             && incoming().active == true
             && matchesApprovedPortalAccount(incoming())
           )
@@ -518,7 +545,7 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            isVerifiedOwner(userId)
+            isOwner(userId)
             && incoming().active == true
             && matchesApprovedPortalAccount(incoming())
           )
@@ -754,7 +781,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(reqId) && isAdmin();
     }
 
-    // 8. /document_reviews/{reviewId} (Immutable annual document review logs, unit-scoped)
+    // 8. /document_reviews/{reviewId} (Annual document review logs & QR approval state, unit-scoped)
     match /document_reviews/{reviewId} {
       allow get: if isSignedIn()
         && isValidId(reviewId)
@@ -777,7 +804,21 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && (isAdmin() || (isNonReadOnlyStaff() && isUnitInStaffScope(incoming().unit)));
-      allow update: if false;
+      allow update: if isSignedIn()
+        && isValidId(reviewId)
+        && isAdmin()
+        && isValidDocumentReview(incoming(), reviewId)
+        && incoming().id == existing().id
+        && incoming().docId == existing().docId
+        && incoming().unit == existing().unit
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'workflowStatus', 'qrDecision', 'qrApprovedBy', 'qrApprovedAt',
+          'qrFollowUpNote', 'statusAfterApproval', 'approvedPdfFileName',
+          'formFileName', 'notes', 'recommendation', 'updatedAt'
+        ]);
       allow delete: if isSignedIn() && isValidId(reviewId) && isAdmin();
     }
 

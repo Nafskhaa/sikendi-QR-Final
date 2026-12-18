@@ -32,7 +32,8 @@ import {
   formatDisplayDocNumber,
   type UnitBreakdownChartRow,
 } from '../utils/documentLogic';
-import { LEGACY_UNIT_CODES } from '../data/masterData';
+import { LEGACY_UNIT_CODES, formatUnitWithParentLabel } from '../data/masterData';
+import { getEffectiveUserUnits } from '../utils/unitHierarchy';
 import {
   buildMonthlyReportJson,
   exportMonthlyReportFromJsonPdf,
@@ -66,6 +67,7 @@ export const DashboardView: React.FC = () => {
     documents: allHospitalDocuments,
     visibleDocuments: documents,
     allUnits,
+    masterUnits,
     accreditation,
     umands,
     auditLogs,
@@ -118,7 +120,7 @@ export const DashboardView: React.FC = () => {
         d.stage === 'pending_verification'
     );
 
-    // Tampilkan seluruh 34 unit terdaftar (31 master unit + 3 unit legacy) untuk semua akun login
+    // Tampilkan seluruh unit aktif dari Master Data Unit (termasuk Medis, IPD, OPD, Critical, MCU & unit baru) + unit legacy
     const allChartUnits = Array.from(
       new Set<HospitalUnit>([
         ...allUnits,
@@ -129,7 +131,8 @@ export const DashboardView: React.FC = () => {
     const unitBreakdown = buildUnitBreakdownChartData(
       allHospitalDocuments,
       refDate,
-      allChartUnits
+      allChartUnits,
+      masterUnits
     );
 
     const earlyWarningsAll = complianceScopedAnalyzed
@@ -171,6 +174,7 @@ export const DashboardView: React.FC = () => {
     allHospitalDocuments,
     wibDateKey,
     allUnits,
+    masterUnits,
     currentUser,
     canFilterAllWarningUnits,
     warningUnitFilter,
@@ -206,13 +210,8 @@ export const DashboardView: React.FC = () => {
     if (!currentUser || currentUser.role === 'admin_qr' || currentUser.role === 'direktur') {
       return allUnits;
     }
-    if (currentUser.role === 'kadep' || currentUser.role === 'kadiv') {
-      return currentUser.managedUnits && currentUser.managedUnits.length > 0
-        ? currentUser.managedUnits
-        : [currentUser.unit];
-    }
-    return [currentUser.unit];
-  }, [currentUser, allUnits]);
+    return getEffectiveUserUnits(currentUser, masterUnits);
+  }, [currentUser, allUnits, masterUnits]);
 
   const handleDownloadMonthlyReport = () => {
     try {
@@ -491,7 +490,7 @@ export const DashboardView: React.FC = () => {
                   <option value="ALL">Semua Unit</option>
                   {stats.earlyWarningUnits.map((u) => (
                     <option key={u} value={u}>
-                      {u}
+                      {formatUnitWithParentLabel(u, masterUnits)}
                     </option>
                   ))}
                 </select>
@@ -604,6 +603,7 @@ export const DashboardView: React.FC = () => {
         auditLogs={auditLogs}
         refDate={monitoringRefDate}
         scopedUnits={scopedUnits}
+        masterUnits={masterUnits}
         onOpenUnitFiles={(unit) =>
           jumpToDocuments('files', {
             unit,

@@ -814,11 +814,11 @@ test('Revisi Wajib Isi Kata Kunci Pencarian: blocks empty tags across Kebijakan,
   assert.equal(uploadValidTags.ok, true);
 });
 
-test('Revisi Dashboard Breakdown Unit: builds complete 42-unit breakdown (39 master + 3 legacy) for all roles', () => {
+test('Revisi Dashboard Breakdown Unit: builds complete 43-unit breakdown (40 master + 3 legacy) for all roles', () => {
   const allUnits = Array.from(
     new Set([...DEFAULT_MASTER_UNITS.map((u) => u.name), ...Object.keys(LEGACY_UNIT_CODES)])
   );
-  assert.equal(allUnits.length, 42, 'MHKN registered unit list must total 42 units (39 master + 3 legacy)');
+  assert.equal(allUnits.length, 43, 'MHKN registered unit list must total 43 units (40 master + 3 legacy)');
 
   const sampleDoc = makeDraftKebijakanDoc({
     id: 'doc-igd-1',
@@ -828,10 +828,10 @@ test('Revisi Dashboard Breakdown Unit: builds complete 42-unit breakdown (39 mas
     lastReviewedAt: '2026-01-10',
   });
   const rows = buildUnitBreakdownChartData([sampleDoc], new Date('2026-04-01T05:00:00.000Z'), allUnits);
-  assert.equal(rows.length, 42, 'Breakdown chart must include all 42 registered units');
+  assert.equal(rows.length, 43, 'Breakdown chart must include all 43 registered units');
   assert.equal(rows[0]?.unit, 'IGD');
   assert.equal(rows[0]?.total, 1);
-  assert.equal(rows.filter((r) => r.total === 0).length, 41);
+  assert.equal(rows.filter((r) => r.total === 0).length, 42);
 });
 
 test('Bagian A (Banner Dashboard): removes QR Portal pill, Cari Dokumen, + Tambah Dokumen; keeps full uncut description and bottom-right row', () => {
@@ -2352,12 +2352,12 @@ test('8-Poin Revisi SIKENDI: Poin 7 & 8 (Pengajuan Penomoran QR untuk Pedoman/Pa
     buildRoleLeftNotifications,
   } = await import('./documentLogic');
 
-  // Poin 7: Pedoman, Panduan, SK require pre-numbering; others do not
+  // Poin 7 + Update: Kebijakan, Pedoman, Panduan, SK require pre-numbering; others do not
   assert.equal(categoryRequiresPreNumbering('Pedoman'), true);
   assert.equal(categoryRequiresPreNumbering('Panduan'), true);
   assert.equal(categoryRequiresPreNumbering('SK'), true);
   assert.equal(categoryRequiresPreNumbering('SPO'), false);
-  assert.equal(categoryRequiresPreNumbering('Kebijakan'), false);
+  assert.equal(categoryRequiresPreNumbering('Kebijakan'), true);
   assert.equal(categoryRequiresPreNumbering('Program Kerja'), false);
   assert.equal(categoryRequiresPreNumbering('Laporan Evaluasi'), false);
 

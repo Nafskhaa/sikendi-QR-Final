@@ -63,7 +63,7 @@ test('Dirty Dozen #1-#5: blocks unauthenticated access, unverified email spoofin
   );
   assert.ok(
     rules.includes("(!('parent_unit' in data) || (data.parent_unit is string && data.parent_unit.size() >= 1 && data.parent_unit.size() <= 80))") &&
-      rules.includes("(!('parentUnits' in data) || isValidStringList(data.parentUnits, 15))"),
+      rules.includes("(!('parentUnits' in data) || isValidStringList(data.parentUnits, 30))"),
     'portal_accounts must enforce strict string/array bounds on parent_unit and parentUnits'
   );
 });
@@ -115,5 +115,30 @@ test('8-Point Security Rules: enforces unit scope, QR pre-numbering gate (Pedoma
   assert.ok(
     rules.includes("existing().visibility == 'hospital_staff'\n            && isActiveStaff()\n            && isUnitInStaffScope(existing().unit)"),
     'portal_documents get/list must enforce isUnitInStaffScope(existing().unit) at database rule level'
+  );
+});
+
+test('Regression: portal_documents inputType/stage & document_reviews outcome/optional formFileName match app payloads', () => {
+  assert.ok(
+    rules.includes("data.inputType in ['baru', 'migrasi', 'upload', 'builder', 'blank_form']"),
+    'portal_documents must allow baru and migrasi inputTypes from seed and MHKN master docs'
+  );
+  assert.ok(
+    rules.includes("'pending_verification'"),
+    'portal_documents must include pending_verification stage'
+  );
+  assert.ok(
+    rules.includes("'tidak_perlu_perubahan'") &&
+      rules.includes("'perlu_pembaruan'") &&
+      rules.includes("'perlu_revisi'"),
+    'document_reviews must allow all app review outcome values'
+  );
+  assert.ok(
+    rules.includes("(!('formFileName' in data) || (data.formFileName is string && data.formFileName.size() <= 240))"),
+    'document_reviews must treat formFileName as optional when modal upload is not required'
+  );
+  assert.ok(
+    rules.includes("isActiveStaff() && staffProfile().role == 'admin_qr'"),
+    'isAdmin() must recognize active admin_qr staff_directory entries bound from Admin-approved portal_accounts'
   );
 });

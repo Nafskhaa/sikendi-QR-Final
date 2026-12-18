@@ -367,7 +367,7 @@ export interface DocumentReviewRecord {
   reviewerRole?: UserRole;
   reviewerUnit?: HospitalUnit;
   reviewerStage?: DocumentReviewStage;
-  formFileName: string;
+  formFileName?: string;
   formVaultKey?: string;
   revisionFileName?: string;
   revisionVaultKey?: string;
@@ -391,9 +391,14 @@ export interface DocumentReviewRecord {
   kadepKadivOutcome?: DocumentReviewOutcome;
   qrDecision?: 'pending' | 'approved' | 'follow_up';
   qrApprovedBy?: string;
+  qrApprovedTitle?: string;
   qrApprovedAt?: string;
   qrFollowUpNote?: string;
   statusAfterApproval?: 'berlaku' | 'expired';
+  /** Auto-generated official review PDF after QR approval (QR-only access) */
+  approvedPdfFileName?: string;
+  approvedPdfVaultKey?: string;
+  approvedPdfServerId?: string;
 }
 
 export type SocializationStatus =
@@ -848,7 +853,7 @@ export interface ToastMessage {
 export type NotificationCategory = 'expiry' | 'approval' | 'workflow';
 export type NotificationSeverity = 'critical' | 'warning' | 'info';
 
-export type NumberingRequestCategory = 'Pedoman' | 'Panduan' | 'SK';
+export type NumberingRequestCategory = 'Kebijakan' | 'Pedoman' | 'Panduan' | 'SK';
 export type NumberingRequestStatus = 'menunggu' | 'diterbitkan' | 'ditolak';
 
 export interface NumberingRequest {

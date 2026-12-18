@@ -117,6 +117,7 @@ export const DocumentFilesTab: React.FC = () => {
   const {
     visibleDocuments,
     allUnits,
+    masterUnits,
     currentUser,
     filesPreset,
     setFilesPreset,
@@ -182,8 +183,8 @@ export const DocumentFilesTab: React.FC = () => {
   }, [focusedDocId, clearFocusedDoc, visibleDocuments]);
 
   const divisionSections = useMemo(
-    () => buildFilesDivisionSections(allUnits),
-    [allUnits]
+    () => buildFilesDivisionSections(allUnits, masterUnits),
+    [allUnits, masterUnits]
   );
 
   const allDivisionSlots = useMemo(
@@ -240,7 +241,7 @@ export const DocumentFilesTab: React.FC = () => {
           matchSet.has(d.unit.toLowerCase())
         );
         const inComplianceScope = currentUser
-          ? slot.matchUnits.some((u) => isUnitInRoleScope(currentUser, u))
+          ? slot.matchUnits.some((u) => isUnitInRoleScope(currentUser, u, masterUnits))
           : false;
         let activeCount = 0;
         let warningCount = 0;
@@ -268,7 +269,7 @@ export const DocumentFilesTab: React.FC = () => {
           ? slot.matchUnits.some((u) => canEditUnit(currentUser, u))
           : false;
         const canDownloadFolder = currentUser
-          ? slot.matchUnits.some((u) => isUnitInRoleScope(currentUser, u))
+          ? slot.matchUnits.some((u) => isUnitInRoleScope(currentUser, u, masterUnits))
           : false;
 
         return {

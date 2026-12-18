@@ -30,6 +30,11 @@ import {
   REVISION_DOC_NUMBER_LOCKED_TOOLTIP,
   REVISION_DOC_NUMBER_PLACEHOLDER,
   REVISION_ROW_DELETE_LOCKED_TOOLTIP,
+  SPO_DEPARTMENT_UNIT_OPTIONS,
+  SPO_DIVISION_UNIT_OPTIONS,
+  SPO_NUMBER_PREFIX_CODES,
+  SPO_REVISION_PRESETS,
+  type SpoNumberPrefixCode,
   buildTitleSyncedFileName,
   canApproveForUnit,
   canDeleteRevisionRow,
@@ -37,8 +42,11 @@ import {
   canEditRevisionDocNumber,
   canManageDocNumber,
   getInitialSubmissionStage,
-  getNextDocumentNumber,
+  getNextSpoBankNumber,
   isOfficialRevisionDocNumber,
+  parseSpoDocNumberParts,
+  resolveAndValidateManualSpoNumber,
+  resolveDefaultSpoUnitCode,
 } from '../../utils/documentLogic';
 import {
   blobToBase64DataUrl,
@@ -159,6 +167,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       ? initialDocument.docNumber
       : ''
   );
+  const [autoEditedDocNumber, setAutoEditedDocNumber] = useState<string | null>(null);
   const [expiryDate, setExpiryDate] = useState(initialDocument?.expiryDate ?? '');
   const [tagsText, setTagsText] = useState(initialDocument?.tags?.join(', ') ?? '');
   const [editComment, setEditComment] = useState('');
@@ -183,7 +192,16 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
   const [effectiveDate, setEffectiveDate] = useState(
     initSpo?.effectiveDate || initialDocument?.effectiveDate || today
   );
-  const [revisionNumber, setRevisionNumber] = useState(initSpo?.revisionNumber || '00');
+  const [revisionNumber, setRevisionNumber] = useState(initSpo?.revisionNumber ?? '');
+  const parsedInitSpoNumber = initialDocument?.docNumber
+    ? parseSpoDocNumberParts(initialDocument.docNumber)
+    : null;
+  const [spoKode, setSpoKode] = useState<SpoNumberPrefixCode>(
+    parsedInitSpoNumber?.kode ?? 'MHKN'
+  );
+  const [spoUnitCode, setSpoUnitCode] = useState<string>(
+    parsedInitSpoNumber?.unitCode ?? resolveDefaultSpoUnitCode(unit)
+  );
   const [level, setLevel] = useState<SpoLevel>(initSpo?.level ?? 'Organization');
   const [spoCategory, setSpoCategory] = useState<SpoCategoryType>(
     initSpo?.spoCategory ?? 'Clinical'
@@ -225,7 +243,55 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       setApproverTitle(unitApprover.title);
     }
     setRelatedUnits(unit);
+    setSpoUnitCode(resolveDefaultSpoUnitCode(unit));
   }, [unit, unitApprover, isEditMode]);
+
+  const effectiveRevisionNumber = revisionNumber.trim();
+  const previewRevisionNumber = effectiveRevisionNumber || '00';
+
+  const autoPreview = useMemo(
+    () =>
+      getNextSpoBankNumber(
+        documents,
+        spoKode,
+        spoUnitCode,
+        previewRevisionNumber,
+        isEditMode ? initialDocument?.id : undefined
+      ),
+    [documents, spoKode, spoUnitCode, previewRevisionNumber, isEditMode, initialDocument?.id]
+  );
+
+  const autoBankFullError = autoPreview.isBankFull
+    ? `Bank nomor untuk unit ${spoUnitCode} (${spoKode}) telah penuh (batas ${autoPreview.bankMax}).`
+    : '';
+
+  const manualResolution = useMemo(
+    () =>
+      resolveAndValidateManualSpoNumber({
+        rawInput: manualDocNumber,
+        documents,
+        kode: spoKode,
+        unitCode: spoUnitCode,
+        revisionCode: previewRevisionNumber,
+        excludeDocId: isEditMode ? initialDocument?.id : undefined,
+        existingDocNumber: isEditMode ? initialDocument?.docNumber : undefined,
+      }),
+    [
+      manualDocNumber,
+      documents,
+      spoKode,
+      spoUnitCode,
+      previewRevisionNumber,
+      isEditMode,
+      initialDocument?.id,
+      initialDocument?.docNumber,
+    ]
+  );
+
+  const manualNumberError =
+    isAdminQr && numberingMode === 'manual' && manualDocNumber.trim() && !manualResolution.ok
+      ? manualResolution.error ?? 'Nomor SPO (Mode Manual) tidak valid.'
+      : '';
 
   const liveValidation = useMemo(
     () =>
@@ -249,6 +315,11 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         isAdminQr,
         numberingMode,
         manualDocNumber,
+        revisionNumber: effectiveRevisionNumber,
+        level,
+        spoCategory,
+        manualNumberError,
+        autoBankFullError,
       }),
     [
       title,
@@ -270,6 +341,11 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       isAdminQr,
       numberingMode,
       manualDocNumber,
+      effectiveRevisionNumber,
+      level,
+      spoCategory,
+      manualNumberError,
+      autoBankFullError,
     ]
   );
 
@@ -337,25 +413,25 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       ? `${base} border-rose-400 bg-rose-50/40 focus:border-rose-500`
       : `${base} border-slate-200 bg-white focus:border-[#0065A4]`;
 
-  const autoPreview = useMemo(() => {
-    const year = effectiveDate ? new Date(effectiveDate).getFullYear() : new Date().getFullYear();
-    return getNextDocumentNumber(documents, 'SPO', unit, year);
-  }, [documents, unit, effectiveDate]);
-
-  // Revisi: Non-Admin QR cannot manually assign or auto-generate official SPO Number or Revision Number
-  const displayDocNumber = isAdminQr
-    ? numberingMode === 'manual' && manualDocNumber.trim()
-      ? manualDocNumber.trim()
+  // Revisi: Non-Admin QR cannot manually assign or auto-generate official SPO Number; Nomor Revisi is editable by all roles
+  const autoInputValue =
+    autoEditedDocNumber !== null
+      ? autoEditedDocNumber
       : isEditMode && isOfficialRevisionDocNumber(initialDocument?.docNumber)
       ? initialDocument!.docNumber.trim()
-      : autoPreview.docNumber
+      : autoPreview.docNumber;
+
+  const displayDocNumber = isAdminQr
+    ? numberingMode === 'manual'
+      ? manualDocNumber.trim()
+        ? manualResolution.docNumber || manualDocNumber.trim()
+        : isEditMode && isOfficialRevisionDocNumber(initialDocument?.docNumber)
+        ? initialDocument!.docNumber.trim()
+        : PENDING_DOC_NUMBER_LABEL
+      : autoInputValue.trim() || autoPreview.docNumber
     : isEditMode && isOfficialRevisionDocNumber(initialDocument?.docNumber)
     ? initialDocument!.docNumber.trim()
     : PENDING_DOC_NUMBER_LABEL;
-
-  const effectiveRevisionNumber = isAdminQr
-    ? revisionNumber.trim() || '00'
-    : initSpo?.revisionNumber || '00';
 
   // D. Riwayat Perubahan: Nomor Dokumen khusus Admin QR; Nomor Revisi & Isi Perubahan bisa diisi Kanit/Kadep/Kadiv/Admin QR
   const [revisionHistory, setRevisionHistory] = useState<SpoRevisionRow[]>(
@@ -381,7 +457,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       unit,
       issueDate,
       effectiveDate,
-      revisionNumber: effectiveRevisionNumber,
+      revisionNumber: previewRevisionNumber,
       level,
       spoCategory,
       preparedBy: { name: kanitName.trim(), title: kanitTitle.trim() },
@@ -410,7 +486,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       unit,
       issueDate,
       effectiveDate,
-      effectiveRevisionNumber,
+      previewRevisionNumber,
       level,
       spoCategory,
       kanitName,
@@ -545,16 +621,46 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
     setFormError('');
 
     const parsedTags = parseKeywordsInput(tagsText).map((t) => t.toLowerCase());
-    if (saveAsDraft && parsedTags.length === 0) {
-      setMissingFields([{ key: 'tags', label: 'Kata Kunci Pencarian', step: 'identitas' }]);
-      setFormError('Kata Kunci Pencarian wajib diisi sebelum menyimpan dokumen.');
-      setActiveStep('identitas');
-      addToast({
-        type: 'warning',
-        title: 'Kata Kunci Pencarian Wajib Diisi',
-        description: 'Silakan isi minimal satu kata kunci pencarian (pisahkan dengan koma) sebelum menyimpan draft.',
-      });
-      return;
+    if (saveAsDraft) {
+      const draftMissing: MissingRequiredField[] = [];
+      if (!effectiveRevisionNumber) {
+        draftMissing.push({ key: 'revisionNumber', label: 'Nomor Revisi', step: 'identitas' });
+      }
+      if (!level) {
+        draftMissing.push({ key: 'level', label: 'Tingkat Dokumen', step: 'identitas' });
+      }
+      if (!spoCategory) {
+        draftMissing.push({ key: 'spoCategory', label: 'Kategori SPO', step: 'identitas' });
+      }
+      if (isAdminQr && numberingMode === 'auto' && autoBankFullError) {
+        draftMissing.push({ key: 'spoDocNumber', label: 'Nomor SPO (Bank Nomor)', step: 'identitas' });
+      }
+      if (isAdminQr && numberingMode === 'manual' && (!manualDocNumber.trim() || manualNumberError)) {
+        draftMissing.push({ key: 'manualDocNumber', label: 'Nomor SPO (Mode Manual)', step: 'identitas' });
+      }
+      if (parsedTags.length === 0) {
+        draftMissing.push({ key: 'tags', label: 'Kata Kunci Pencarian', step: 'identitas' });
+      }
+      if (draftMissing.length > 0) {
+        setMissingFields(draftMissing);
+        setFormError(
+          manualNumberError ||
+            autoBankFullError ||
+            (!effectiveRevisionNumber
+              ? 'Nomor Revisi wajib diisi sebelum menyimpan dokumen.'
+              : 'Lengkapi kolom wajib sebelum menyimpan dokumen.')
+        );
+        setActiveStep('identitas');
+        addToast({
+          type: 'warning',
+          title: 'Kolom Wajib Belum Lengkap',
+          description:
+            manualNumberError ||
+            autoBankFullError ||
+            'Pastikan Nomor Revisi, Tingkat Dokumen, Kategori SPO, dan Kata Kunci Pencarian telah terisi.',
+        });
+        return;
+      }
     }
 
     if (!saveAsDraft) {
@@ -578,11 +684,21 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         isAdminQr,
         numberingMode,
         manualDocNumber,
+        revisionNumber: effectiveRevisionNumber,
+        level,
+        spoCategory,
+        manualNumberError,
+        autoBankFullError,
       });
 
       if (!validation.ok) {
         setMissingFields(validation.missingFields);
-        setFormError(validation.message || INCOMPLETE_REVIEW_ERROR_MESSAGE);
+        setFormError(
+          manualNumberError ||
+            autoBankFullError ||
+            validation.message ||
+            INCOMPLETE_REVIEW_ERROR_MESSAGE
+        );
         const firstStep = validation.missingFields[0]?.step;
         if (firstStep === 'identitas' || firstStep === 'persetujuan' || firstStep === 'isi') {
           setActiveStep(firstStep);
@@ -590,7 +706,11 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         addToast({
           type: 'warning',
           title: 'Dokumen SPO Belum Lengkap untuk Diajukan Review',
-          description: validation.message || INCOMPLETE_REVIEW_ERROR_MESSAGE,
+          description:
+            manualNumberError ||
+            autoBankFullError ||
+            validation.message ||
+            INCOMPLETE_REVIEW_ERROR_MESSAGE,
         });
         return;
       }
@@ -608,18 +728,13 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
           : `SPO ${rawTitle}`
         : 'Draft SPO (Judul Belum Diisi)';
 
-      // Non-Admin QR never assigns/generates an official or draft document number
-      const adminManualDocNumber = isAdminQr
-        ? numberingMode === 'manual' && manualDocNumber.trim()
-          ? manualDocNumber.trim()
-          : undefined
-        : undefined;
+      const adminOfficialDocNumber = isAdminQr ? displayDocNumber : undefined;
 
       const finalSpoData: SpoDocumentData = {
         ...spoData,
         title: rawTitle ? normalizedTitle : '',
         docNumber: isAdminQr ? displayDocNumber : PENDING_DOC_NUMBER_LABEL,
-        revisionNumber: isAdminQr ? effectiveRevisionNumber : '00',
+        revisionNumber: effectiveRevisionNumber,
         revisionHistory: canEditRevContent
           ? spoData.revisionHistory.map((row) => ({
               ...row,
@@ -703,7 +818,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
           tags.length > 0
             ? tags
             : ['spo', unit.toLowerCase(), spoCategory.toLowerCase(), level.toLowerCase()],
-        manualDocNumber: adminManualDocNumber,
+        manualDocNumber: adminOfficialDocNumber,
         documentDate: issueDate,
         effectiveDate,
         expiryDate: isAdminQr ? expiryDate : '',
@@ -758,10 +873,20 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         isAdminQr,
         numberingMode,
         manualDocNumber,
+        revisionNumber: effectiveRevisionNumber,
+        level,
+        spoCategory,
+        manualNumberError,
+        autoBankFullError,
       });
       if (!validation.ok) {
         setMissingFields(validation.missingFields);
-        setFormError(validation.message || INCOMPLETE_REVIEW_ERROR_MESSAGE);
+        setFormError(
+          manualNumberError ||
+            autoBankFullError ||
+            validation.message ||
+            INCOMPLETE_REVIEW_ERROR_MESSAGE
+        );
         const firstStep = validation.missingFields[0]?.step;
         if (firstStep === 'identitas' || firstStep === 'persetujuan' || firstStep === 'isi') {
           setActiveStep(firstStep);
@@ -769,11 +894,34 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         return;
       }
       setMissingFields([]);
-    } else if (!hasValidKeywords(tagsText)) {
-      setMissingFields([{ key: 'tags', label: 'Kata Kunci Pencarian', step: 'identitas' }]);
-      setFormError('Kata Kunci Pencarian wajib diisi sebelum menyimpan perubahan dokumen.');
-      setActiveStep('identitas');
-      return;
+    } else {
+      const editMissing: MissingRequiredField[] = [];
+      if (!effectiveRevisionNumber) {
+        editMissing.push({ key: 'revisionNumber', label: 'Nomor Revisi', step: 'identitas' });
+      }
+      if (!level) {
+        editMissing.push({ key: 'level', label: 'Tingkat Dokumen', step: 'identitas' });
+      }
+      if (!spoCategory) {
+        editMissing.push({ key: 'spoCategory', label: 'Kategori SPO', step: 'identitas' });
+      }
+      if (isAdminQr && numberingMode === 'manual' && manualNumberError) {
+        editMissing.push({ key: 'manualDocNumber', label: 'Nomor SPO (Mode Manual)', step: 'identitas' });
+      }
+      if (!hasValidKeywords(tagsText)) {
+        editMissing.push({ key: 'tags', label: 'Kata Kunci Pencarian', step: 'identitas' });
+      }
+      if (editMissing.length > 0) {
+        setMissingFields(editMissing);
+        setFormError(
+          manualNumberError ||
+            (!effectiveRevisionNumber
+              ? 'Nomor Revisi wajib diisi sebelum menyimpan perubahan dokumen.'
+              : 'Lengkapi kolom wajib sebelum menyimpan perubahan dokumen.')
+        );
+        setActiveStep('identitas');
+        return;
+      }
     }
 
     if (!title.trim()) {
@@ -788,6 +936,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       const nextData: SpoDocumentData = {
         ...spoData,
         title: cleanTitle,
+        revisionNumber: effectiveRevisionNumber,
       };
       const res = await handler({
         title: cleanTitle,
@@ -795,7 +944,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         description: definition.trim() || purpose.trim() || initialDocument?.description || '',
         tags: parsedTags,
         docNumber: isAdminQr ? displayDocNumber : undefined,
-        revisionNumber: isAdminQr ? effectiveRevisionNumber : undefined,
+        revisionNumber: effectiveRevisionNumber,
         revisionHistory: canEditRevContent ? nextData.revisionHistory : undefined,
         spoData: nextData,
         editComment: editComment.trim(),
@@ -942,8 +1091,8 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div data-field-key="spoDocNumber">
               <span className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Nomor SPO {isAdminQr ? '(Wewenang Admin QR)' : '(Ditetapkan Admin QR)'}
               </span>
@@ -969,10 +1118,73 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                       <span>Manual</span>
                     </label>
                   </div>
+                  <div className="grid grid-cols-2 gap-2 mb-2">
+                    <select
+                      aria-label="Kode Instansi SPO"
+                      value={spoKode}
+                      onChange={(e) => {
+                        setSpoKode(e.target.value as SpoNumberPrefixCode);
+                        setAutoEditedDocNumber(null);
+                        clearFieldError('spoDocNumber');
+                        clearFieldError('manualDocNumber');
+                      }}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#0065A4] focus:outline-none"
+                    >
+                      {SPO_NUMBER_PREFIX_CODES.map((code) => (
+                        <option key={code} value={code}>
+                          {code}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Singkatan Unit SPO"
+                      value={spoUnitCode}
+                      onChange={(e) => {
+                        setSpoUnitCode(e.target.value);
+                        setAutoEditedDocNumber(null);
+                        clearFieldError('spoDocNumber');
+                        clearFieldError('manualDocNumber');
+                      }}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#0065A4] focus:outline-none"
+                    >
+                      <optgroup label="Kode Divisi">
+                        {SPO_DIVISION_UNIT_OPTIONS.map((opt) => (
+                          <option key={`div-${opt.code}`} value={opt.code}>
+                            {opt.code} — {opt.description}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Kode Departemen dan Unit">
+                        {SPO_DEPARTMENT_UNIT_OPTIONS.map((opt) => (
+                          <option key={`unit-${opt.code}`} value={opt.code}>
+                            {opt.code} — {opt.description}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  </div>
                   {numberingMode === 'auto' ? (
-                    <div className="rounded-xl border border-[#0065A4]/20 bg-[#F0F6FC] px-3.5 py-2 font-mono text-sm font-bold text-[#0065A4]">
-                      {autoPreview.docNumber}
-                    </div>
+                    <>
+                      <input
+                        type="text"
+                        aria-label="Nomor SPO (Wewenang Admin QR)"
+                        value={autoInputValue}
+                        onChange={(e) => {
+                          setAutoEditedDocNumber(e.target.value);
+                          clearFieldError('spoDocNumber');
+                        }}
+                        className={`w-full rounded-xl border px-3.5 py-2 font-mono text-sm font-bold focus:outline-none ${
+                          autoBankFullError
+                            ? 'border-rose-400 bg-rose-50/40 text-rose-700'
+                            : 'border-[#0065A4]/20 bg-[#F0F6FC] text-[#0065A4] focus:border-[#0065A4]'
+                        }`}
+                      />
+                      {autoBankFullError && (
+                        <p className="mt-1 text-[11px] font-medium text-rose-600">
+                          {autoBankFullError}
+                        </p>
+                      )}
+                    </>
                   ) : (
                     <div data-field-key="manualDocNumber">
                       <input
@@ -982,12 +1194,22 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                           setManualDocNumber(e.target.value);
                           clearFieldError('manualDocNumber');
                         }}
-                        placeholder="SPO/MHKN/PHA/001-01"
+                        placeholder={`SPO/${spoKode}/${spoUnitCode}/001-${previewRevisionNumber}`}
                         className={fieldInputClass(
                           'manualDocNumber',
                           'w-full rounded-xl border px-3.5 py-2 font-mono text-sm text-slate-900 focus:outline-none'
                         )}
                       />
+                      {manualDocNumber.trim() && manualResolution.ok && (
+                        <p className="mt-1 text-[11px] font-mono text-[#0065A4]">
+                          {manualResolution.docNumber}
+                        </p>
+                      )}
+                      {manualNumberError && (
+                        <p className="mt-1 text-[11px] font-medium text-rose-600">
+                          {manualNumberError}
+                        </p>
+                      )}
                     </div>
                   )}
                 </>
@@ -999,16 +1221,65 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
               )}
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Unit / Departemen Pemilik
+            <div data-field-key="revisionNumber">
+              <label htmlFor="spo-rev" className="block text-xs font-semibold text-slate-700">
+                Nomor Revisi <span className="text-rose-600">*</span>
               </label>
-              <input
-                type="text"
-                readOnly
-                value={unit}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2.5 text-sm font-semibold text-slate-700"
-              />
+              <div className="mt-1.5 flex items-center gap-2">
+                <select
+                  aria-label="Pilihan Kode Revisi"
+                  value={
+                    (SPO_REVISION_PRESETS as readonly string[]).includes(revisionNumber)
+                      ? revisionNumber
+                      : revisionNumber
+                      ? 'custom'
+                      : ''
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'custom') {
+                      if ((SPO_REVISION_PRESETS as readonly string[]).includes(revisionNumber)) {
+                        setRevisionNumber('');
+                      }
+                      document.getElementById('spo-rev')?.focus();
+                    } else {
+                      setRevisionNumber(val);
+                      clearFieldError('revisionNumber');
+                    }
+                  }}
+                  className={fieldInputClass(
+                    'revisionNumber',
+                    'w-28 shrink-0 rounded-xl border px-2.5 py-2.5 font-mono text-sm text-slate-900 focus:outline-none'
+                  )}
+                >
+                  <option value="">Pilih</option>
+                  {SPO_REVISION_PRESETS.map((code) => (
+                    <option key={code} value={code}>
+                      {code}
+                    </option>
+                  ))}
+                  <option value="custom">Ketik</option>
+                </select>
+                <input
+                  id="spo-rev"
+                  type="text"
+                  value={revisionNumber}
+                  onChange={(e) => {
+                    setRevisionNumber(e.target.value);
+                    clearFieldError('revisionNumber');
+                  }}
+                  placeholder="00 / ketik"
+                  className={fieldInputClass(
+                    'revisionNumber',
+                    'w-full rounded-xl border px-3 py-2.5 font-mono text-sm text-slate-900 focus:outline-none'
+                  )}
+                />
+              </div>
+              {missingKeySet.has('revisionNumber') && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600">
+                  Nomor Revisi wajib diisi.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1077,36 +1348,22 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label htmlFor="spo-rev" className="block text-xs font-semibold text-slate-700">
-                Nomor Revisi {!isAdminQr && '(Khusus Admin QR)'}
-              </label>
-              {isAdminQr ? (
-                <input
-                  id="spo-rev"
-                  type="text"
-                  value={revisionNumber}
-                  onChange={(e) => setRevisionNumber(e.target.value)}
-                  placeholder="00"
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-sm focus:border-[#0065A4] focus:outline-none"
-                />
-              ) : (
-                <div className="mt-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-xs text-slate-600 flex items-center justify-between gap-2">
-                  <span>00 (Diatur Admin QR)</span>
-                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                </div>
-              )}
-            </div>
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div data-field-key="level">
               <label htmlFor="spo-level" className="block text-xs font-semibold text-slate-700">
-                Tingkat Dokumen
+                Tingkat Dokumen <span className="text-rose-600">*</span>
               </label>
               <select
                 id="spo-level"
                 value={level}
-                onChange={(e) => setLevel(e.target.value as SpoLevel)}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-[#0065A4] focus:outline-none"
+                onChange={(e) => {
+                  setLevel(e.target.value as SpoLevel);
+                  clearFieldError('level');
+                }}
+                className={fieldInputClass(
+                  'level',
+                  'mt-1.5 w-full rounded-xl border px-3 py-2 text-sm focus:outline-none'
+                )}
               >
                 {SPO_LEVELS.map((lvl) => (
                   <option key={lvl.value} value={lvl.value}>
@@ -1114,16 +1371,27 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   </option>
                 ))}
               </select>
+              {missingKeySet.has('level') && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600">
+                  Tingkat Dokumen wajib diisi.
+                </p>
+              )}
             </div>
-            <div>
+            <div data-field-key="spoCategory">
               <label htmlFor="spo-cat" className="block text-xs font-semibold text-slate-700">
-                Kategori SPO
+                Kategori SPO <span className="text-rose-600">*</span>
               </label>
               <select
                 id="spo-cat"
                 value={spoCategory}
-                onChange={(e) => setSpoCategory(e.target.value as SpoCategoryType)}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-[#0065A4] focus:outline-none"
+                onChange={(e) => {
+                  setSpoCategory(e.target.value as SpoCategoryType);
+                  clearFieldError('spoCategory');
+                }}
+                className={fieldInputClass(
+                  'spoCategory',
+                  'mt-1.5 w-full rounded-xl border px-3 py-2 text-sm focus:outline-none'
+                )}
               >
                 {SPO_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -1131,6 +1399,11 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   </option>
                 ))}
               </select>
+              {missingKeySet.has('spoCategory') && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600">
+                  Kategori SPO wajib diisi.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1825,7 +2098,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   }}
                 >
                 {/* Repeating Header + Page 1 Signature Block */}
-                <table className="w-full table-fixed border-collapse border border-black text-black">
+                <table className="w-full table-fixed border-collapse border border-black text-black text-[12px]">
                   <tbody>
                     {/* Row 1: Logo | Judul (colSpan 2) | No */}
                     <tr>
@@ -1837,25 +2110,25 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                         />
                       </td>
                       <td colSpan={2} className="w-[51%] border border-black p-2 align-top break-words">
-                        <div className="font-bold text-[10pt] text-left">Judul:</div>
-                        <div className="text-center uppercase text-[10.5pt] leading-snug mt-1 px-2 break-words">
+                        <div className="font-bold text-left">Judul:</div>
+                        <div className="text-center uppercase leading-snug mt-1 px-2 break-words">
                           {spoData.title}
                         </div>
                       </td>
                       <td className="w-[26%] border border-black p-2 align-top">
-                        <div className="font-bold text-[10pt]">No:</div>
-                        <div className="text-[10pt] mt-0.5 break-words">{spoData.docNumber}</div>
+                        <div className="font-bold">No:</div>
+                        <div className="mt-0.5 break-words">{spoData.docNumber}</div>
                       </td>
                     </tr>
 
                     {/* Row 2: STANDAR PROSEDUR OPERASIONAL | TINGKAT | KATEGORI | HALAMAN */}
                     <tr>
-                      <td className="border border-black p-2.5 text-center align-middle font-bold text-[10.5pt] leading-snug">
+                      <td className="border border-black p-2.5 text-center align-middle font-bold leading-snug">
                         <div>STANDAR</div>
                         <div>PROSEDUR</div>
                         <div>OPERASIONAL</div>
                       </td>
-                      <td className="w-[25%] border border-black p-2 align-top text-[9.5pt]">
+                      <td className="w-[25%] border border-black p-2 align-top">
                         <div className="font-bold mb-1">TINGKAT:</div>
                         {SPO_LEVELS.map((lvl) => (
                           <div key={lvl.value} className="leading-snug">
@@ -1863,7 +2136,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                           </div>
                         ))}
                       </td>
-                      <td className="w-[26%] border border-black p-2 align-top text-[9.5pt]">
+                      <td className="w-[26%] border border-black p-2 align-top">
                         <div className="font-bold mb-1">KATEGORI:</div>
                         {SPO_CATEGORIES.map((cat) => (
                           <div key={cat} className="leading-snug">
@@ -1871,53 +2144,53 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                           </div>
                         ))}
                       </td>
-                      <td className="border border-black p-2 text-center align-middle font-bold text-[10.5pt]">
+                      <td className="border border-black p-2 text-center align-middle font-bold">
                         HALAMAN : 1/1
                       </td>
                     </tr>
 
                     {/* Row 3: JABATAN | DISIAPKAN OLEH | DISETUJUI OLEH | DITETAPKAN OLEH */}
-                    <tr className="text-center text-[9.5pt]">
+                    <tr className="text-center">
                       <td className="border border-black p-2 font-bold align-middle">JABATAN</td>
                       <td className="border border-black p-2 align-middle">
                         <div className="font-bold">DISIAPKAN OLEH:</div>
-                        <div className="uppercase text-[8.5pt]">
+                        <div className="uppercase">
                           {spoData.preparedBy.title || `KANIT ${spoData.unit}`}
                         </div>
                       </td>
                       <td className="border border-black p-2 align-middle">
                         <div className="font-bold">DISETUJUI OLEH:</div>
-                        <div className="uppercase text-[8.5pt]">
+                        <div className="uppercase">
                           {spoData.approvedBy.title || 'KADEPT / KADIV'}
                         </div>
                       </td>
                       <td className="border border-black p-2 align-middle">
                         <div className="font-bold">DITETAPKAN OLEH:</div>
-                        <div className="uppercase text-[8.5pt]">DIREKTUR</div>
+                        <div className="uppercase">DIREKTUR</div>
                       </td>
                     </tr>
 
                     {/* Row 4: NAMA DAN TANDA TANGAN + 3 Manual Wet-Ink Signature Boxes */}
-                    <tr className="text-center text-[9.5pt]">
+                    <tr className="text-center">
                       <td className="border border-black p-2 font-bold align-middle leading-snug">
                         <div>NAMA DAN</div>
                         <div>TANDA TANGAN</div>
                       </td>
                       <td className="border border-black p-2 h-24 align-bottom">
-                        <div className="text-[10pt]">{spoData.preparedBy.name || '..................'}</div>
+                        <div>{spoData.preparedBy.name || '..................'}</div>
                       </td>
                       <td className="border border-black p-2 h-24 align-bottom">
-                        <div className="text-[10pt]">{spoData.approvedBy.name || '..................'}</div>
+                        <div>{spoData.approvedBy.name || '..................'}</div>
                       </td>
                       <td className="border border-black p-2 h-24 align-bottom">
-                        <div className="text-[10pt]">
+                        <div>
                           {spoData.establishedBy.name || 'dr. Sari Kusumawardani, Sp.PD, MARS'}
                         </div>
                       </td>
                     </tr>
 
                     {/* Row 5: TANGGAL TERBIT | TANGGAL EFEKTIF */}
-                    <tr className="text-[10pt]">
+                    <tr>
                       <td colSpan={2} className="border border-black p-2 text-left">
                         <div className="font-bold">TANGGAL TERBIT:</div>
                         <div>{formatSlashDate(spoData.issueDate)}</div>

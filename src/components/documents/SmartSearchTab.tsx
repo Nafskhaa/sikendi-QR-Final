@@ -374,6 +374,33 @@ export const SmartSearchTab: React.FC = () => {
       {/* Search Hero Box */}
       <div className="glass-panel p-5 sm:p-6">
         <div className="max-w-5xl space-y-4">
+          {/* Search Bar — placed above heading/title */}
+          <form onSubmit={(e) => e.preventDefault()}>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={activePlaceholder}
+                  aria-label="Kolom pencarian dokumen"
+                  className="w-full rounded-full border border-white/80 bg-white/90 pl-10 pr-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0065A4] focus:outline-none focus:ring-2 focus:ring-[#0065A4]/20 shadow-xs"
+                />
+              </div>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 bg-white/85 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:border-[#0065A4] hover:text-[#0065A4] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+          </form>
+
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold text-slate-900">
@@ -438,66 +465,40 @@ export const SmartSearchTab: React.FC = () => {
             })}
           </div>
 
-          {/* Search Input & Filter Row */}
-          <form onSubmit={(e) => e.preventDefault()} className="space-y-3">
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={activePlaceholder}
-                  aria-label="Kolom pencarian dokumen"
-                  className="w-full rounded-full border border-white/80 bg-white/90 pl-10 pr-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0065A4] focus:outline-none focus:ring-2 focus:ring-[#0065A4]/20 shadow-xs"
-                />
-              </div>
-              {hasActiveFilter && (
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 bg-white/85 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:border-[#0065A4] hover:text-[#0065A4] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset</span>
-                </button>
-              )}
-            </div>
+          {/* Filter Dropdown Row */}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter unit pencarian dokumen"
+              value={unitFilter}
+              onChange={(e) => setUnitFilter(e.target.value as HospitalUnit | 'ALL')}
+              className="rounded-full border border-white/85 bg-white/85 px-3.5 py-1.5 text-xs font-medium text-slate-700 focus:border-[#0065A4] focus:outline-none"
+            >
+              <option value="ALL">Semua Unit ({nonArchivedDocs.length})</option>
+              {groupedUnits.map((group) => (
+                <optgroup key={group.division} label={group.division}>
+                  {group.units.map((u) => (
+                    <option key={u.code} value={u.code}>
+                      {u.code} — {u.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Filter unit pencarian dokumen"
-                value={unitFilter}
-                onChange={(e) => setUnitFilter(e.target.value as HospitalUnit | 'ALL')}
-                className="rounded-full border border-white/85 bg-white/85 px-3.5 py-1.5 text-xs font-medium text-slate-700 focus:border-[#0065A4] focus:outline-none"
-              >
-                <option value="ALL">Semua Unit ({nonArchivedDocs.length})</option>
-                {groupedUnits.map((group) => (
-                  <optgroup key={group.division} label={group.division}>
-                    {group.units.map((u) => (
-                      <option key={u.code} value={u.code}>
-                        {u.code} — {u.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-
-              <select
-                aria-label="Filter jenis dokumen"
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value as DocumentCategory | 'ALL')}
-                className="rounded-full border border-white/85 bg-white/85 px-3.5 py-1.5 text-xs font-medium text-slate-700 focus:border-[#0065A4] focus:outline-none"
-              >
-                <option value="ALL">Semua Jenis Dokumen</option>
-                {DOCUMENT_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {getDocumentCategoryLabel(c)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </form>
+            <select
+              aria-label="Filter jenis dokumen"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value as DocumentCategory | 'ALL')}
+              className="rounded-full border border-white/85 bg-white/85 px-3.5 py-1.5 text-xs font-medium text-slate-700 focus:border-[#0065A4] focus:outline-none"
+            >
+              <option value="ALL">Semua Jenis Dokumen</option>
+              {DOCUMENT_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {getDocumentCategoryLabel(c)}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {/* Mode-Specific Quick Preset Chips */}
           {searchMode === 'insiden' && (

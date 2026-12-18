@@ -35,10 +35,19 @@ import { HOSPITAL_UNITS } from '../types/qr.ts';
 import {
   areUnitsEquivalent,
   DEFAULT_MASTER_UNITS,
+  formatUnitWithParentLabel,
   getAllAvailableUnits,
+  getCategoryForUnit,
+  normalizeUnitText,
+  OFFICIAL_DEPARTMENT_UNIT_CODES,
+  OFFICIAL_DIVISIONS,
   resolveCanonicalUnitName,
   resolveUnitCode,
 } from '../data/masterData.ts';
+import {
+  getActiveSubUnitsForParent,
+  isMedicalParentScopedManager,
+} from './unitHierarchy.ts';
 import { MHKN_PENOMORAN_RECORDS } from '../data/mhknMasterPenomoranData.ts';
 import {
   compareTimestampsDesc,
@@ -110,10 +119,15 @@ export function categoryRequiresDocNumber(category?: DocumentCategory | null): b
 }
 
 /**
- * Pedoman, Panduan, dan SK (SK Tim) wajib Pengajuan Penomoran ke QR sebelum Input Dokumen.
+ * Kebijakan, Pedoman, Panduan, dan SK (SK Tim) wajib Pengajuan Penomoran ke QR sebelum Input Dokumen.
  */
 export function categoryRequiresPreNumbering(category?: DocumentCategory | null): boolean {
-  return category === 'Pedoman' || category === 'Panduan' || category === 'SK';
+  return (
+    category === 'Kebijakan' ||
+    category === 'Pedoman' ||
+    category === 'Panduan' ||
+    category === 'SK'
+  );
 }
 
 export function formatDisplayDocNumber(
@@ -341,16 +355,36 @@ export function isAnnualCycleCategory(category?: DocumentCategory | null): boole
 }
 
 /**
- * Menghitung Tanggal Expired resmi = Tanggal Efektif + 3 Tahun (YYYY-MM-DD).
- * Tidak pernah mengarang tanggal bila Tanggal Efektif kosong / tidak valid.
+ * Menambahkan sejumlah tahun kalender pada tanggal YYYY-MM-DD secara presisi.
+ * Aturan tahun kabisat: 29 Feb pada tahun bukan kabisat menjadi 28 Feb,
+ * sedangkan tanggal 29/30/31 pada bulan lain tetap dipertahankan sesuai jumlah hari bulan tujuan.
  */
-export function calculateThreeYearExpiryDate(effectiveDate?: string | null): string {
-  const key = effectiveDate ? toWibDateKeyFromValue(effectiveDate) : '';
+export function addYearsClamped(dateValue?: string | null, years = 1): string {
+  const key = dateValue ? toWibDateKeyFromValue(dateValue) : '';
   if (!key || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return '';
   const [y, m, d] = key.split('-').map(Number);
   if (!y || !m || !d) return '';
-  const next = new Date(Date.UTC(y + 3, m - 1, d));
-  return next.toISOString().slice(0, 10);
+  const targetYear = y + years;
+  const maxDayInMonth = new Date(Date.UTC(targetYear, m, 0)).getUTCDate();
+  const clampedDay = Math.min(d, maxDayInMonth);
+  return `${targetYear}-${String(m).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+/**
+ * Menghitung tanggal Review Terakhir otomatis = Tanggal Efektif + 1 Tahun (YYYY-MM-DD),
+ * dengan aturan tahun kabisat (29 Feb -> 28 Feb bila tahun tujuan bukan kabisat).
+ */
+export function calculateAutoLastReviewDate(effectiveDate?: string | null): string {
+  return addYearsClamped(effectiveDate, 1);
+}
+
+/**
+ * Menghitung Tanggal Expired resmi = Tanggal Efektif + 3 Tahun (YYYY-MM-DD),
+ * dengan aturan tahun kabisat (29 Feb -> 28 Feb bila tahun tujuan bukan kabisat).
+ * Tidak pernah mengarang tanggal bila Tanggal Efektif kosong / tidak valid.
+ */
+export function calculateThreeYearExpiryDate(effectiveDate?: string | null): string {
+  return addYearsClamped(effectiveDate, 3);
 }
 
 /**
@@ -366,10 +400,42 @@ export function calculateNextAnnualReviewDate(
   const validEff = effKey && /^\d{4}-\d{2}-\d{2}$/.test(effKey) ? effKey : '';
   const anchor = validRev && validEff ? (validRev >= validEff ? validRev : validEff) : validRev || validEff;
   if (!anchor) return '';
-  const [y, m, d] = anchor.split('-').map(Number);
-  if (!y || !m || !d) return '';
-  const next = new Date(Date.UTC(y + 1, m - 1, d));
-  return next.toISOString().slice(0, 10);
+  return addYearsClamped(anchor, 1);
+}
+
+/**
+ * Menentukan tanggal Review Terakhir untuk ditampilkan pada daftar dokumen:
+ * - Jika sudah ada riwayat review yang disetujui QR, gunakan tanggal review terakhir tersebut.
+ * - Jika belum ada review disetujui dan Tanggal Efektif valid, otomatis Tanggal Efektif + 1 Tahun
+ *   (kecuali lastReviewedAt secara eksplisit lebih baru dari Tanggal Efektif).
+ */
+export function resolveDisplayLastReviewDate(
+  doc: Pick<HospitalDocument, 'effectiveDate' | 'lastReviewedAt' | 'reviewHistory'>
+): string {
+  const approvedReview = (doc.reviewHistory ?? []).find(
+    (r) =>
+      r.workflowStatus === 'disetujui_qr' ||
+      r.qrDecision === 'approved' ||
+      r.reviewerRole === 'admin_qr'
+  );
+  if (approvedReview?.reviewDate) {
+    const revDateKey = toWibDateKeyFromValue(approvedReview.reviewDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(revDateKey)) {
+      return revDateKey;
+    }
+  }
+  const effKey = doc.effectiveDate ? toWibDateKeyFromValue(doc.effectiveDate) : '';
+  const hasValidEff = Boolean(effKey && /^\d{4}-\d{2}-\d{2}$/.test(effKey));
+  const lastRevKey = doc.lastReviewedAt ? toWibDateKeyFromValue(doc.lastReviewedAt) : '';
+  const hasValidLastRev = Boolean(lastRevKey && /^\d{4}-\d{2}-\d{2}$/.test(lastRevKey));
+
+  if (hasValidEff) {
+    if (hasValidLastRev && lastRevKey > effKey) {
+      return lastRevKey;
+    }
+    return calculateAutoLastReviewDate(effKey);
+  }
+  return hasValidLastRev ? lastRevKey : '';
 }
 
 /**
@@ -416,6 +482,7 @@ export interface DocumentHealthAnalysis {
   expiryWindow: ExpiryAlertWindow;
   annualReviewDue: boolean;
   effectiveExpiryDate: string;
+  autoReviewDate: string;
   nextReviewDate: string;
   daysUntilNextReview: number | null;
   missingEffectiveDate: boolean;
@@ -476,11 +543,13 @@ export function analyzeDocumentHealth(
   const daysSinceLastReview = reviewAnchor
     ? Math.max(0, -diffInDays(reviewAnchor, referenceDate))
     : 0;
+  const autoReviewDate = calculateAutoLastReviewDate(doc.effectiveDate);
   const nextReviewDate = calculateNextAnnualReviewDate(doc.effectiveDate, doc.lastReviewedAt);
   const daysUntilNextReview = nextReviewDate ? diffInDays(nextReviewDate, referenceDate) : null;
 
   const baseMeta = {
     effectiveExpiryDate,
+    autoReviewDate,
     nextReviewDate,
     daysUntilNextReview,
     missingEffectiveDate,
@@ -594,7 +663,10 @@ export function analyzeDocumentHealth(
     }
   }
 
-  const annualReviewDue = Boolean(reviewAnchor) && daysSinceLastReview >= 365;
+  const annualReviewDue =
+    daysUntilNextReview !== null
+      ? daysUntilNextReview <= 0
+      : Boolean(reviewAnchor) && daysSinceLastReview >= 365;
 
   if (expiryWindow !== null) {
     return {
@@ -638,7 +710,13 @@ export function analyzeDocumentHealth(
  * Extracts trailing/first numeric sequence from a document number like "014/SPO/IGD/MHKN/2026"
  */
 export function extractSequenceFromDocNumber(docNumber: string): number | null {
-  const match = docNumber.trim().match(/^(\d{1,5})\b/) ?? docNumber.match(/(\d{1,5})/);
+  const clean = docNumber.trim();
+  const spoBankMatch = clean.match(/^SPO\/(?:MHKN|MHG)\/[A-Z0-9\-\s]+\/(\d{1,5})(?:-[A-Z0-9]+)?$/i);
+  if (spoBankMatch) {
+    const parsedSpo = Number.parseInt(spoBankMatch[1], 10);
+    return Number.isFinite(parsedSpo) ? parsedSpo : null;
+  }
+  const match = clean.match(/^(\d{1,5})\b/) ?? docNumber.match(/(\d{1,5})/);
   if (!match) return null;
   const parsed = Number.parseInt(match[1], 10);
   return Number.isFinite(parsed) ? parsed : null;
@@ -680,6 +758,340 @@ export function getNextDocumentNumber(
   return {
     docNumber: `${padded}/${catCode}/${unitCode}/MHKN/${year}`,
     sequenceNumber: nextSeq,
+  };
+}
+
+export const SPO_NUMBER_PREFIX_CODES = ['MHKN', 'MHG'] as const;
+export type SpoNumberPrefixCode = (typeof SPO_NUMBER_PREFIX_CODES)[number];
+
+export const SPO_REVISION_PRESETS = ['00', '01', '02', '03'] as const;
+
+export interface SpoUnitCodeOption {
+  code: string;
+  description: string;
+  group: 'divisi' | 'unit';
+}
+
+export const SPO_DIVISION_UNIT_OPTIONS: SpoUnitCodeOption[] = OFFICIAL_DIVISIONS.map((row) => ({
+  code: row.code,
+  description: row.description,
+  group: 'divisi',
+}));
+
+export const SPO_DEPARTMENT_UNIT_OPTIONS: SpoUnitCodeOption[] = (() => {
+  const byCode = new Map<string, SpoUnitCodeOption>();
+  for (const row of OFFICIAL_DEPARTMENT_UNIT_CODES) {
+    const existing = byCode.get(row.code);
+    if (existing) {
+      if (!existing.description.includes(row.description)) {
+        existing.description = `${existing.description} / ${row.description}`;
+      }
+    } else {
+      byCode.set(row.code, {
+        code: row.code,
+        description: row.description,
+        group: 'unit',
+      });
+    }
+  }
+  return Array.from(byCode.values());
+})();
+
+export const SPO_ALL_UNIT_CODE_OPTIONS: SpoUnitCodeOption[] = [
+  ...SPO_DIVISION_UNIT_OPTIONS,
+  ...SPO_DEPARTMENT_UNIT_OPTIONS,
+];
+
+const SPO_VALID_UNIT_CODE_SET = new Set(
+  SPO_ALL_UNIT_CODE_OPTIONS.map((opt) => opt.code.toUpperCase())
+);
+
+export function resolveDefaultSpoUnitCode(
+  unit: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): string {
+  const resolved = resolveUnitCode(unit, masterUnits).trim().toUpperCase();
+  if (SPO_VALID_UNIT_CODE_SET.has(resolved)) {
+    const exact = SPO_ALL_UNIT_CODE_OPTIONS.find((opt) => opt.code.toUpperCase() === resolved);
+    return exact ? exact.code : resolved;
+  }
+  const cat = getCategoryForUnit(unit, masterUnits);
+  if (cat === 'Nursing') return 'NUR';
+  if (cat === 'Medical') return 'MED';
+  return 'MED';
+}
+
+export function isSpoNursingUnitCode(
+  unitCode: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): boolean {
+  const upper = unitCode.trim().toUpperCase();
+  if (upper === 'NUR') return true;
+  const matched = masterUnits.find((u) => u.code.trim().toUpperCase() === upper);
+  return matched ? getCategoryForUnit(matched.name, masterUnits) === 'Nursing' : false;
+}
+
+export function getSpoBankMaxNumber(
+  unitCode: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): number {
+  return isSpoNursingUnitCode(unitCode, masterUnits) ? 500 : 250;
+}
+
+export function formatSpoBankNumber(
+  kode: SpoNumberPrefixCode,
+  unitCode: string,
+  sequenceNumber: number,
+  revisionCode: string
+): string {
+  const cleanUnit = unitCode.trim() || 'MED';
+  const paddedSeq = String(sequenceNumber).padStart(3, '0');
+  const cleanRev = revisionCode.trim() || '00';
+  return `SPO/${kode}/${cleanUnit}/${paddedSeq}-${cleanRev}`;
+}
+
+export function parseSpoDocNumberParts(docNumber: string): {
+  kode: SpoNumberPrefixCode;
+  unitCode: string;
+  sequenceNumber: number;
+  revisionCode: string;
+  format: 'new' | 'legacy';
+} | null {
+  const clean = docNumber.trim();
+  if (!clean) return null;
+
+  const newMatch = clean.match(
+    /^SPO\/(MHKN|MHG)\/([A-Za-z0-9\-\s]+)\/(\d{1,5})(?:-([A-Za-z0-9]+))?$/i
+  );
+  if (newMatch) {
+    const seq = Number.parseInt(newMatch[3], 10);
+    if (!Number.isFinite(seq) || seq <= 0) return null;
+    return {
+      kode: newMatch[1].toUpperCase() as SpoNumberPrefixCode,
+      unitCode: newMatch[2].trim().toUpperCase(),
+      sequenceNumber: seq,
+      revisionCode: (newMatch[4] ?? '00').trim(),
+      format: 'new',
+    };
+  }
+
+  const legacyMatch = clean.match(
+    /^(\d{1,5})\/SPO\/([A-Za-z0-9\-\s]+)\/(MHKN|MHG)(?:\/\d{4})?$/i
+  );
+  if (legacyMatch) {
+    const seq = Number.parseInt(legacyMatch[1], 10);
+    if (!Number.isFinite(seq) || seq <= 0) return null;
+    return {
+      kode: legacyMatch[3].toUpperCase() as SpoNumberPrefixCode,
+      unitCode: legacyMatch[2].trim().toUpperCase(),
+      sequenceNumber: seq,
+      revisionCode: '00',
+      format: 'legacy',
+    };
+  }
+
+  return null;
+}
+
+export function getUsedSpoBankNumbers(
+  documents: Pick<HospitalDocument, 'id' | 'category' | 'unit' | 'docNumber' | 'sequenceNumber'>[],
+  kode: SpoNumberPrefixCode,
+  unitCode: string,
+  excludeDocId?: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): Set<number> {
+  const targetKode = kode.toUpperCase() as SpoNumberPrefixCode;
+  const targetUnit = unitCode.trim().toUpperCase();
+  const used = new Set<number>();
+
+  for (const doc of documents) {
+    if (doc.category !== 'SPO') continue;
+    if (excludeDocId && doc.id === excludeDocId) continue;
+    const rawNum = (doc.docNumber ?? '').trim();
+    if (!rawNum || rawNum === PENDING_DOC_NUMBER_LABEL || rawNum.toLowerCase().startsWith('draft/')) {
+      continue;
+    }
+
+    const parsed = parseSpoDocNumberParts(rawNum);
+    if (parsed) {
+      if (parsed.kode !== targetKode) continue;
+      const docIsNursing =
+        parsed.unitCode === 'NUR' || getCategoryForUnit(doc.unit, masterUnits) === 'Nursing';
+      const matchesUnit =
+        parsed.unitCode === targetUnit || (targetUnit === 'NUR' && docIsNursing);
+      if (matchesUnit && parsed.sequenceNumber > 0) {
+        used.add(parsed.sequenceNumber);
+      }
+      continue;
+    }
+
+    const fallbackSeq = Number.isFinite(doc.sequenceNumber)
+      ? doc.sequenceNumber
+      : extractSequenceFromDocNumber(rawNum);
+    const fallbackUnit = resolveDefaultSpoUnitCode(doc.unit, masterUnits).toUpperCase();
+    if (targetKode === 'MHKN' && fallbackUnit === targetUnit && fallbackSeq && fallbackSeq > 0) {
+      used.add(fallbackSeq);
+    }
+  }
+
+  return used;
+}
+
+export function getNextSpoBankNumber(
+  documents: Pick<HospitalDocument, 'id' | 'category' | 'unit' | 'docNumber' | 'sequenceNumber'>[],
+  kode: SpoNumberPrefixCode,
+  unitCode: string,
+  revisionCode: string,
+  excludeDocId?: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): {
+  docNumber: string;
+  sequenceNumber: number | null;
+  bankMax: number;
+  usedNumbers: Set<number>;
+  isBankFull: boolean;
+} {
+  const bankMax = getSpoBankMaxNumber(unitCode, masterUnits);
+  const usedNumbers = getUsedSpoBankNumbers(documents, kode, unitCode, excludeDocId, masterUnits);
+
+  let nextSeq: number | null = null;
+  for (let n = 1; n <= bankMax; n += 1) {
+    if (!usedNumbers.has(n)) {
+      nextSeq = n;
+      break;
+    }
+  }
+
+  if (nextSeq === null) {
+    return {
+      docNumber: `BANK PENUH (${bankMax}/${bankMax})`,
+      sequenceNumber: null,
+      bankMax,
+      usedNumbers,
+      isBankFull: true,
+    };
+  }
+
+  return {
+    docNumber: formatSpoBankNumber(kode, unitCode, nextSeq, revisionCode),
+    sequenceNumber: nextSeq,
+    bankMax,
+    usedNumbers,
+    isBankFull: false,
+  };
+}
+
+export function resolveAndValidateManualSpoNumber(params: {
+  rawInput: string;
+  documents: Pick<HospitalDocument, 'id' | 'category' | 'unit' | 'docNumber' | 'sequenceNumber'>[];
+  kode: SpoNumberPrefixCode;
+  unitCode: string;
+  revisionCode: string;
+  excludeDocId?: string;
+  existingDocNumber?: string;
+  masterUnits?: UnitMasterEntry[];
+}): {
+  ok: boolean;
+  docNumber: string;
+  sequenceNumber: number | null;
+  error?: string;
+} {
+  const {
+    rawInput,
+    documents,
+    kode,
+    unitCode,
+    revisionCode,
+    excludeDocId,
+    existingDocNumber,
+    masterUnits = DEFAULT_MASTER_UNITS,
+  } = params;
+
+  const clean = rawInput.trim();
+  if (!clean) {
+    return { ok: false, docNumber: '', sequenceNumber: null, error: 'Nomor SPO (Mode Manual) wajib diisi.' };
+  }
+
+  // Preserve previously saved SPO numbers untouched when editing without changing the number
+  if (existingDocNumber && clean === existingDocNumber.trim()) {
+    return {
+      ok: true,
+      docNumber: clean,
+      sequenceNumber: extractSequenceFromDocNumber(clean),
+    };
+  }
+
+  const bankMax = getSpoBankMaxNumber(unitCode, masterUnits);
+  const usedNumbers = getUsedSpoBankNumbers(documents, kode, unitCode, excludeDocId, masterUnits);
+
+  let seq: number | null = null;
+  let targetKode: SpoNumberPrefixCode = kode;
+  let targetUnit = unitCode;
+  let targetRev = revisionCode.trim() || '00';
+
+  if (/^\d{1,5}$/.test(clean)) {
+    seq = Number.parseInt(clean, 10);
+  } else {
+    const parsed = parseSpoDocNumberParts(clean);
+    if (!parsed || parsed.format !== 'new') {
+      return {
+        ok: false,
+        docNumber: clean,
+        sequenceNumber: null,
+        error: `Format Nomor SPO harus mengikuti SPO/${kode}/${unitCode}/{NOMOR}-${targetRev} atau isi nomor urut 3 digit (001–${bankMax}).`,
+      };
+    }
+    targetKode = parsed.kode;
+    targetUnit =
+      SPO_ALL_UNIT_CODE_OPTIONS.find((o) => o.code.toUpperCase() === parsed.unitCode)?.code ??
+      parsed.unitCode;
+    seq = parsed.sequenceNumber;
+    targetRev = parsed.revisionCode;
+  }
+
+  const targetBankMax = getSpoBankMaxNumber(targetUnit, masterUnits);
+  const targetUsed =
+    targetKode === kode && targetUnit.toUpperCase() === unitCode.toUpperCase()
+      ? usedNumbers
+      : getUsedSpoBankNumbers(documents, targetKode, targetUnit, excludeDocId, masterUnits);
+
+  if (!seq || !Number.isFinite(seq) || seq < 1 || seq > targetBankMax) {
+    return {
+      ok: false,
+      docNumber: clean,
+      sequenceNumber: null,
+      error: `Nomor urut bank untuk unit ${targetUnit} harus antara 001 sampai ${targetBankMax}.`,
+    };
+  }
+
+  if (targetUsed.has(seq)) {
+    return {
+      ok: false,
+      docNumber: formatSpoBankNumber(targetKode, targetUnit, seq, targetRev),
+      sequenceNumber: seq,
+      error: `Nomor ${String(seq).padStart(3, '0')} sudah terpakai pada bank nomor ${targetKode}/${targetUnit}. Nomor yang sudah dipakai tidak boleh digunakan lagi.`,
+    };
+  }
+
+  const formatted = formatSpoBankNumber(targetKode, targetUnit, seq, targetRev);
+  const exactDup = documents.some(
+    (d) =>
+      d.id !== excludeDocId &&
+      d.docNumber.trim().toLowerCase() === formatted.toLowerCase()
+  );
+  if (exactDup) {
+    return {
+      ok: false,
+      docNumber: formatted,
+      sequenceNumber: seq,
+      error: `Nomor SPO "${formatted}" sudah terdaftar pada dokumen lain.`,
+    };
+  }
+
+  return {
+    ok: true,
+    docNumber: formatted,
+    sequenceNumber: seq,
   };
 }
 
@@ -915,16 +1327,34 @@ export function isManagerReviewer(user: UserAccount | null | undefined): boolean
 /**
  * Returns configured managedUnits (supporting Kadep, Kadiv, and multi-unit accounts such as Ancillary).
  */
-export function getApproverManagedUnits(user: UserAccount | null | undefined): HospitalUnit[] {
+export function getApproverManagedUnits(
+  user: UserAccount | null | undefined,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): HospitalUnit[] {
   if (!user) return [];
+  const base: HospitalUnit[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (u?: string) => {
+    const clean = (u ?? '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      base.push(clean);
+    }
+  };
   if (Array.isArray(user.managedUnits) && user.managedUnits.length > 0) {
-    return user.managedUnits;
+    user.managedUnits.forEach(pushUnique);
+  } else {
+    const role = normalizeUserRole(user.role, user.positionLevel);
+    if (role === 'kadep' || role === 'kadiv' || role === 'kanit') {
+      pushUnique(user.unit);
+    }
   }
-  const role = normalizeUserRole(user.role, user.positionLevel);
-  if (role === 'kadep' || role === 'kadiv' || role === 'kanit') {
-    return [user.unit];
+  if (isMedicalParentScopedManager(user)) {
+    getActiveSubUnitsForParent('Medical', masterUnits).forEach(pushUnique);
   }
-  return [];
+  return base;
 }
 
 export function canCreateRegulation(user: UserAccount | null | undefined): boolean {
@@ -939,17 +1369,20 @@ export function canCreateRegulation(user: UserAccount | null | undefined): boole
 
 export function getAllowedInputUnits(
   user: UserAccount | null | undefined,
-  availableUnits: HospitalUnit[] = HOSPITAL_UNITS
+  availableUnits: HospitalUnit[] = HOSPITAL_UNITS,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
 ): HospitalUnit[] {
   if (!user || !user.active) return [];
   if (user.positionLevel === 'staff') return [];
   const role = normalizeUserRole(user.role, user.positionLevel);
   if (role === 'direktur') return [];
   if (role === 'admin_qr') return [...availableUnits];
+  if (role === 'kadep' || role === 'kadiv') {
+    return getApproverManagedUnits(user, masterUnits);
+  }
   if (Array.isArray(user.managedUnits) && user.managedUnits.length > 0) {
     return user.managedUnits;
   }
-  if (role === 'kadep' || role === 'kadiv') return getApproverManagedUnits(user);
   if (isKanitUser(user)) return [user.unit];
   return [];
 }
@@ -3079,6 +3512,7 @@ export function buildPortalNotifications(
         });
       } else if (health.annualReviewDue) {
         const expDateDisp = health.effectiveExpiryDate || doc.expiryDate;
+        const lastRevDisp = resolveDisplayLastReviewDate(doc);
         alerts.push({
           id: `notif-annual-${doc.id}`,
           docId: doc.id,
@@ -3089,9 +3523,30 @@ export function buildPortalNotifications(
           severity: 'warning',
           badgeLabel: 'PERLU REVIEW',
           title: doc.title,
-          description: `Jenis: ${getRegulationFolderLabel(doc.category)} · Unit ${doc.unit} · Review terakhir ${doc.lastReviewedAt ? formatWibDateOnly(doc.lastReviewedAt) : '-'} (${health.daysSinceLastReview} hari lalu) · Jadwal Review: ${health.nextReviewDate ? formatWibDateOnly(health.nextReviewDate) : '-'}. Segera lakukan Review Tahunan.`,
+          description: `Jenis: ${getRegulationFolderLabel(doc.category)} · Unit ${doc.unit} · Review terakhir ${lastRevDisp ? formatWibDateOnly(lastRevDisp) : '-'} (${health.daysSinceLastReview} hari lalu) · Jadwal Review: ${health.nextReviewDate ? formatWibDateOnly(health.nextReviewDate) : '-'}. Segera lakukan Review Tahunan.`,
           deadlineDate: expDateDisp || health.nextReviewDate,
           daysRemaining: Math.min(health.daysUntilExpiry, 14),
+          targetAction: 'review_dokumen',
+        });
+      } else if (
+        !health.isAnnualDocument &&
+        health.daysUntilNextReview !== null &&
+        health.daysUntilNextReview > 0 &&
+        health.daysUntilNextReview <= 30
+      ) {
+        alerts.push({
+          id: `notif-annual-soon-${doc.id}`,
+          docId: doc.id,
+          docNumber: doc.docNumber,
+          docTitle: doc.title,
+          unit: doc.unit,
+          category: 'expiry',
+          severity: 'warning',
+          badgeLabel: `MENDEKATI REVIEW (H-${health.daysUntilNextReview})`,
+          title: doc.title,
+          description: `Jenis: ${getRegulationFolderLabel(doc.category)} · Unit ${doc.unit} · Jadwal Review Tahunan: ${health.nextReviewDate ? formatWibDateOnly(health.nextReviewDate) : '-'} (Sisa ${health.daysUntilNextReview} hari). Siapkan pelaksanaan Review Tahunan.`,
+          deadlineDate: health.nextReviewDate,
+          daysRemaining: health.daysUntilNextReview,
           targetAction: 'review_dokumen',
         });
       }
@@ -3319,7 +3774,15 @@ export function isUnitInRoleScope(
   if (role === 'admin_qr' || role === 'direktur') return true;
   if (areUnitsEquivalent(user.unit, unit, masterUnits)) return true;
   if (Array.isArray(user.managedUnits) && user.managedUnits.length > 0) {
-    return user.managedUnits.some((u) => areUnitsEquivalent(u, unit, masterUnits));
+    if (user.managedUnits.some((u) => areUnitsEquivalent(u, unit, masterUnits))) {
+      return true;
+    }
+  }
+  if (isMedicalParentScopedManager(user)) {
+    const medicalSubUnits = getActiveSubUnitsForParent('Medical', masterUnits);
+    if (medicalSubUnits.some((medUnit) => areUnitsEquivalent(medUnit, unit, masterUnits))) {
+      return true;
+    }
   }
   return false;
 }
@@ -4399,6 +4862,35 @@ export function buildRoleLeftNotifications(
           daysRemaining: Math.min(health.daysUntilExpiry, 14),
           targetSubTab: 'review_dokumen',
         });
+      } else if (
+        !health.isAnnualDocument &&
+        health.daysUntilNextReview !== null &&
+        health.daysUntilNextReview > 0 &&
+        health.daysUntilNextReview <= 30
+      ) {
+        pushUnique({
+          id: `left-annual-soon-${doc.id}`,
+          docId: doc.id,
+          docNumber: doc.docNumber,
+          docTitle: doc.title,
+          docCategory: doc.category,
+          docCategoryLabel: categoryLabel,
+          unit: doc.unit,
+          kind: 'expiry',
+          eventType: 'expiry',
+          eventBadgeLabel: `Review H-${health.daysUntilNextReview}`,
+          tone: 'orange',
+          severity: 'warning',
+          soundType: 'biasa',
+          isUrgentExpiry: false,
+          stageLabel: 'Evaluasi Berkala 1 Tahun',
+          statusLabel: 'Mendekati Review Tahunan',
+          notificationText: `Mendekati review tahunan (H-${health.daysUntilNextReview}): ${doc.title}, ${categoryLabel} · ${doc.unit}`,
+          remainingLabel: `Jadwal review ${health.nextReviewDate ? formatWibDateOnly(health.nextReviewDate) : '-'}`,
+          timestamp: health.nextReviewDate || lastTs,
+          daysRemaining: health.daysUntilNextReview,
+          targetSubTab: 'review_dokumen',
+        });
       }
     }
   }
@@ -4886,6 +5378,12 @@ export function buildDocumentVisitList(
 
 export interface UnitBreakdownChartRow {
   unit: HospitalUnit;
+  /** Unique identifier (master unit ID or parent::unit fallback) so same names under different parents never collide */
+  unitId?: string;
+  /** Parent unit / division (e.g. "Medical", "Nursing") */
+  parentUnit?: string;
+  /** Disambiguated display label for flat/cross-parent views (e.g. "IPD (Medical)", "IPD 7 (Nursing)") */
+  displayLabel?: string;
   Aktif: number;
   Perhatian: number;
   Proses: number;
@@ -4895,11 +5393,14 @@ export interface UnitBreakdownChartRow {
 /**
  * Computes stacked document counts per unit using the exact existing health definitions
  * and sorts units from highest total document count to lowest.
+ * Every unit is tracked with its unique ID + parent unit and formatted with its parent
+ * unit in `displayLabel` for flat cross-parent views (e.g. "IPD (Medical)", "IPD 7 (Nursing)").
  */
 export function buildUnitBreakdownChartData(
   documents: HospitalDocument[],
   referenceDate: Date = new Date(),
-  availableUnits?: HospitalUnit[]
+  availableUnits?: HospitalUnit[],
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
 ): UnitBreakdownChartRow[] {
   const analyzed = documents
     .filter((doc) => doc.stage !== 'archived')
@@ -4908,13 +5409,71 @@ export function buildUnitBreakdownChartData(
       health: analyzeDocumentHealth(doc, referenceDate),
     }));
 
-  const unitList =
-    availableUnits && availableUnits.length > 0
-      ? Array.from(new Set([...availableUnits, ...analyzed.map((a) => a.doc.unit)]))
-      : getAllAvailableUnits(DEFAULT_MASTER_UNITS, documents);
+  interface ChartUnitSeed {
+    unit: HospitalUnit;
+    unitId: string;
+    parentUnit?: string;
+  }
 
-  const rows: UnitBreakdownChartRow[] = unitList.map((unit) => {
-    const unitDocs = analyzed.filter((a) => a.doc.unit === unit);
+  const seeds: ChartUnitSeed[] = [];
+  const seenParentNameKeys = new Set<string>();
+  const coveredNames = new Set<string>();
+
+  const pushSeed = (unitName: string, unitId?: string, parentUnit?: string) => {
+    const cleanName = normalizeUnitText(unitName);
+    if (!cleanName) return;
+    const cleanParent = normalizeUnitText(parentUnit) || undefined;
+    const key = `${(cleanParent ?? '').toLowerCase()}::${cleanName.toLowerCase()}`;
+    if (seenParentNameKeys.has(key)) return;
+    seenParentNameKeys.add(key);
+    coveredNames.add(cleanName.toLowerCase());
+    seeds.push({
+      unit: cleanName,
+      unitId: unitId || key,
+      parentUnit: cleanParent,
+    });
+  };
+
+  if (availableUnits && availableUnits.length > 0) {
+    // Include active master units whose names are in availableUnits (preserving distinct IDs + parents when same name exists under different parents)
+    const allowedLower = new Set(availableUnits.map((u) => normalizeUnitText(u).toLowerCase()));
+    for (const entry of masterUnits) {
+      if (!entry.active) continue;
+      if (allowedLower.has(normalizeUnitText(entry.name).toLowerCase())) {
+        pushSeed(entry.name, entry.id, entry.division);
+      }
+    }
+    for (const u of availableUnits) {
+      if (!coveredNames.has(normalizeUnitText(u).toLowerCase())) {
+        const matched = masterUnits.find(
+          (entry) => normalizeUnitText(entry.name).toLowerCase() === normalizeUnitText(u).toLowerCase()
+        );
+        pushSeed(u, matched?.id, matched?.division);
+      }
+    }
+    for (const a of analyzed) {
+      if (!coveredNames.has(normalizeUnitText(a.doc.unit).toLowerCase())) {
+        const matched = masterUnits.find(
+          (entry) =>
+            normalizeUnitText(entry.name).toLowerCase() === normalizeUnitText(a.doc.unit).toLowerCase()
+        );
+        pushSeed(a.doc.unit, matched?.id, matched?.division);
+      }
+    }
+  } else {
+    for (const entry of masterUnits) {
+      if (!entry.active) continue;
+      pushSeed(entry.name, entry.id, entry.division);
+    }
+    for (const u of getAllAvailableUnits(masterUnits, documents)) {
+      if (!coveredNames.has(normalizeUnitText(u).toLowerCase())) {
+        pushSeed(u);
+      }
+    }
+  }
+
+  const rows: UnitBreakdownChartRow[] = seeds.map((seed) => {
+    const unitDocs = analyzed.filter((a) => a.doc.unit === seed.unit);
     const Aktif = unitDocs.filter((a) => a.health.status === 'berlaku').length;
     const Perhatian = unitDocs.filter(
       (a) =>
@@ -4924,7 +5483,10 @@ export function buildUnitBreakdownChartData(
     ).length;
     const Proses = unitDocs.filter((a) => a.health.status === 'dalam_proses').length;
     return {
-      unit,
+      unit: seed.unit,
+      unitId: seed.unitId,
+      parentUnit: seed.parentUnit,
+      displayLabel: formatUnitWithParentLabel(seed.unit, masterUnits, seed.parentUnit),
       Aktif,
       Perhatian,
       Proses,
@@ -4935,7 +5497,7 @@ export function buildUnitBreakdownChartData(
   return rows.sort((a, b) => {
     if (b.total !== a.total) return b.total - a.total;
     if (b.Perhatian !== a.Perhatian) return b.Perhatian - a.Perhatian;
-    return a.unit.localeCompare(b.unit, 'id');
+    return (a.displayLabel ?? a.unit).localeCompare(b.displayLabel ?? b.unit, 'id');
   });
 }
 

@@ -1601,57 +1601,59 @@ export const DocumentDetailModal: React.FC<DocumentDetailModalProps> = ({
                               Perubahan: {rev.changeDescription}
                             </p>
                           )}
-                          <div className="flex flex-wrap gap-1.5">
-                            {rev.formFileName && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleDownloadRevisionVault(
-                                    rev.formVaultKey,
-                                    rev.formFileName,
-                                    'application/pdf'
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-50"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>Formulir Review Unit: {rev.formFileName}</span>
-                              </button>
-                            )}
-                            {rev.kanitFormFileName && rev.kanitFormFileName !== rev.formFileName && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleDownloadRevisionVault(
-                                    rev.kanitFormVaultKey,
-                                    rev.kanitFormFileName!,
-                                    'application/pdf'
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-50"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>Form Review (Arsip): {rev.kanitFormFileName}</span>
-                              </button>
-                            )}
-                            {rev.kadepKadivFormFileName &&
-                              rev.kadepKadivFormFileName !== rev.formFileName && (
+                          {isAdminQr && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {rev.formFileName && (
                                 <button
                                   type="button"
                                   onClick={() =>
                                     void handleDownloadRevisionVault(
-                                      rev.kadepKadivFormVaultKey,
-                                      rev.kadepKadivFormFileName!,
+                                      rev.formVaultKey,
+                                      rev.formFileName!,
                                       'application/pdf'
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                                  className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-50"
                                 >
                                   <Download className="w-3 h-3" />
-                                  <span>Form Review Kadep/Kadiv: {rev.kadepKadivFormFileName}</span>
+                                  <span>Formulir Review Unit: {rev.formFileName}</span>
                                 </button>
                               )}
-                          </div>
+                              {rev.kanitFormFileName && rev.kanitFormFileName !== rev.formFileName && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDownloadRevisionVault(
+                                      rev.kanitFormVaultKey,
+                                      rev.kanitFormFileName!,
+                                      'application/pdf'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-50"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Form Review (Arsip): {rev.kanitFormFileName}</span>
+                                </button>
+                              )}
+                              {rev.kadepKadivFormFileName &&
+                                rev.kadepKadivFormFileName !== rev.formFileName && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleDownloadRevisionVault(
+                                        rev.kadepKadivFormVaultKey,
+                                        rev.kadepKadivFormFileName!,
+                                        'application/pdf'
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>Form Review Kadep/Kadiv: {rev.kadepKadivFormFileName}</span>
+                                  </button>
+                                )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}

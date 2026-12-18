@@ -151,36 +151,34 @@ test('Kanit Hierarchy Payload: records parent_unit whether parent unit or specif
   assert.equal(resolveParentUnitForUnit('Nursing', DEFAULT_MASTER_UNITS), 'Nursing');
 });
 
-test('Review Dokumen form cleanup: Tanggal, Revisi, and specific change text input removed while 3 radio options stay intact', () => {
+test('Review Dokumen modal keeps template buttons and mandatory upload removed while restoring Tanggal Review & Revisi bar (without delete), 3 radios, and revision guidance text', () => {
   const reviewSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/ReviewDokumenView.tsx'),
     'utf8'
   );
-  assert.equal(
-    reviewSrc.includes('Tulis bagian/isi perubahan dokumen secara spesifik'),
-    false,
-    'Specific change description input must be removed'
+  assert.ok(
+    reviewSrc.includes('setReviewDate') && reviewSrc.includes('setRevisionLabel'),
+    'Tanggal Review & Revisi bar must be present in Review modal'
   );
   assert.equal(
-    reviewSrc.includes('setReviewDate'),
+    reviewSrc.includes('Upload Hasil Formulir Review Dokumen (PDF / DOCX)'),
     false,
-    'Unused reviewDate state setter must be removed'
+    'Mandatory upload block in Review modal must be removed'
   );
   assert.equal(
-    reviewSrc.includes('setRevisionLabel'),
+    reviewSrc.includes('Lampirkan Formulir PDF Terisi'),
     false,
-    'Unused revisionLabel state setter must be removed'
-  );
-  assert.equal(
-    reviewSrc.includes('setChangeDescription'),
-    false,
-    'Unused changeDescription state setter must be removed'
+    'Lampirkan Formulir PDF Terisi button in Review modal must be removed'
   );
   assert.ok(
     reviewSrc.includes('Dokumen masih berlaku/sesuai dengan regulasi') &&
       reviewSrc.includes('Dokumen sudah lebih dari 3 tahun') &&
       reviewSrc.includes('Dokumen ada perubahan pada ... (tulis perubahan dokumen)'),
     'All 3 radio button options must remain intact'
+  );
+  assert.ok(
+    reviewSrc.includes('Silakan input dokumen revisi di Document Management setelah disetujui oleh QR'),
+    'Revision guidance text must be present for perlu_revisi option'
   );
 });
 
@@ -388,4 +386,162 @@ test('Part B: Stage 7 socialization strictly scopes per unit, sorts by urgency, 
   assert.equal(summary.length, 3);
   assert.ok(summary.every((s) => !s.unit.startsWith('Unit ')));
 });
+
+test('Medical sub-units (Medis, IPD, OPD, Critical, MCU): distinct from Nursing IPD 5/7/8, Kadept auto-scope, disambiguated labels, and Files Per Unit', async () => {
+  const {
+    areUnitsEquivalent,
+    buildFilesDivisionSections,
+    formatUnitWithParentLabel,
+    mergeCanonicalMasterUnits,
+  } = await import('../data/masterData');
+  const {
+    buildAccountUnitHierarchyPayload,
+    buildUniqueMasterUnitId,
+    getEffectiveUserUnits,
+    isDuplicateUnitInParent,
+    toggleParentUnitForRole,
+  } = await import('./unitHierarchy');
+  const {
+    buildUnitBreakdownChartData,
+    getAllowedInputUnits,
+    isUnitInRoleScope,
+  } = await import('./documentLogic');
+
+  // 1. Medical has Medis (preserved) + IPD, OPD, Critical, MCU (5 units total)
+  const groups = buildUnitHierarchy(DEFAULT_MASTER_UNITS);
+  const medicalGroup = groups.find((g) => g.parentUnit === 'Medical');
+  assert.ok(medicalGroup, 'Medical parent group must exist');
+  const medicalSubNames = medicalGroup.subUnits.map((u) => u.name);
+  assert.deepEqual(medicalSubNames, ['Medis', 'IPD', 'OPD', 'Critical', 'MCU']);
+
+  // Nursing still has IPD 5, IPD 7, IPD 8 and IPD (Medical) is NOT equivalent to Medis or IPD 5/7/8
+  const nursingGroup = groups.find((g) => g.parentUnit === 'Nursing');
+  assert.ok(nursingGroup, 'Nursing parent group must exist');
+  const nursingSubNames = nursingGroup.subUnits.map((u) => u.name);
+  assert.ok(nursingSubNames.includes('IPD 5'));
+  assert.ok(nursingSubNames.includes('IPD 7'));
+  assert.ok(nursingSubNames.includes('IPD 8'));
+  assert.equal(areUnitsEquivalent('IPD', 'Medis', DEFAULT_MASTER_UNITS), false);
+  assert.equal(areUnitsEquivalent('IPD', 'IPD 7', DEFAULT_MASTER_UNITS), false);
+
+  // 2. Kadept checking Medical gets all 5 units; Kanit picking OPD records under Medical only
+  const kadepToggle = toggleParentUnitForRole('kadep', [], 'Medical', medicalSubNames);
+  assert.equal(kadepToggle.didCascade, true);
+  assert.deepEqual(kadepToggle.nextSelected, ['Medis', 'IPD', 'OPD', 'Critical', 'MCU']);
+
+  const kanitOpdPayload = buildAccountUnitHierarchyPayload({
+    role: 'kanit',
+    primaryUnit: 'OPD',
+    selectedUnits: ['OPD'],
+    masterUnits: DEFAULT_MASTER_UNITS,
+  });
+  assert.equal(kanitOpdPayload.unit, 'OPD');
+  assert.equal(kanitOpdPayload.parent_unit, 'Medical');
+  assert.deepEqual(kanitOpdPayload.managedUnits, ['OPD']);
+
+  // 3. Existing Kadept/Kadiv with Medical scope auto-includes IPD, OPD, Critical, MCU; Kanit Medis & Kadept Nursing untouched
+  const legacyMedicalKadept = {
+    id: 'u-kadep-medis',
+    name: 'dr. Kadept Medis',
+    email: 'kadept.medis@mayapadahospital.com',
+    password: '',
+    role: 'kadep' as const,
+    positionLevel: 'kadept' as const,
+    title: 'Kadept Medical',
+    unit: 'Medis',
+    parent_unit: 'Medical',
+    managedUnits: ['Medis'],
+    active: true,
+    createdAt: '2025-01-01',
+  };
+  const effectiveMedUnits = getEffectiveUserUnits(legacyMedicalKadept, DEFAULT_MASTER_UNITS);
+  for (const expected of ['Medis', 'IPD', 'OPD', 'Critical', 'MCU']) {
+    assert.ok(effectiveMedUnits.includes(expected), `Medical Kadept must auto-include ${expected}`);
+    assert.equal(isUnitInRoleScope(legacyMedicalKadept, expected, DEFAULT_MASTER_UNITS), true);
+  }
+  const allowedInputMed = getAllowedInputUnits(legacyMedicalKadept, undefined, DEFAULT_MASTER_UNITS);
+  assert.ok(allowedInputMed.includes('MCU'));
+  assert.equal(isUnitInRoleScope(legacyMedicalKadept, 'IPD 7', DEFAULT_MASTER_UNITS), false);
+
+  const kanitMedisOnly = {
+    ...legacyMedicalKadept,
+    id: 'u-kanit-medis',
+    role: 'kanit' as const,
+    positionLevel: 'kanit' as const,
+    title: 'Kanit Medis',
+  };
+  assert.deepEqual(getEffectiveUserUnits(kanitMedisOnly, DEFAULT_MASTER_UNITS), ['Medis']);
+  assert.equal(isUnitInRoleScope(kanitMedisOnly, 'IPD', DEFAULT_MASTER_UNITS), false);
+
+  // 4. Flat cross-parent disambiguation labels & 0-doc units in Dashboard breakdown
+  assert.equal(formatUnitWithParentLabel('IPD', DEFAULT_MASTER_UNITS), 'IPD (Medical)');
+  assert.equal(formatUnitWithParentLabel('IPD 7', DEFAULT_MASTER_UNITS), 'IPD 7 (Nursing)');
+
+  const chartRows = buildUnitBreakdownChartData([], new Date('2026-05-01T05:00:00.000Z'), undefined, DEFAULT_MASTER_UNITS);
+  const ipdRow = chartRows.find((r) => r.unit === 'IPD' && r.parentUnit === 'Medical');
+  const ipd7Row = chartRows.find((r) => r.unit === 'IPD 7' && r.parentUnit === 'Nursing');
+  const mcuRow = chartRows.find((r) => r.unit === 'MCU' && r.parentUnit === 'Medical');
+  assert.equal(ipdRow?.displayLabel, 'IPD (Medical)');
+  assert.equal(ipdRow?.total, 0);
+  assert.equal(ipd7Row?.displayLabel, 'IPD 7 (Nursing)');
+  assert.equal(mcuRow?.displayLabel, 'MCU (Medical)');
+
+  // 5. Duplicate unit name rejected within same parent, ALLOWED under different parent, preserved across merge
+  assert.equal(isDuplicateUnitInParent(DEFAULT_MASTER_UNITS, '  ipd ', 'Medical'), true);
+  assert.equal(isDuplicateUnitInParent(DEFAULT_MASTER_UNITS, 'IPD', 'Nursing'), false);
+
+  const customUnit1 = {
+    id: buildUniqueMasterUnitId('Nursing', 'Poli Khusus', DEFAULT_MASTER_UNITS),
+    name: 'Poli Khusus',
+    code: 'PK',
+    division: 'Nursing',
+    active: true,
+  };
+  const withCustom1 = [...DEFAULT_MASTER_UNITS, customUnit1];
+  const customUnit2 = {
+    id: buildUniqueMasterUnitId('Pelayanan Baru', 'Poli Khusus', withCustom1),
+    name: 'Poli Khusus',
+    code: 'PK',
+    division: 'Pelayanan Baru',
+    active: true,
+  };
+  assert.notEqual(customUnit1.id, customUnit2.id, 'Same unit name under different parents must get unique IDs');
+  const merged = mergeCanonicalMasterUnits(withCustom1, [customUnit2]);
+  assert.equal(
+    merged.filter((u) => u.name === 'Poli Khusus').length,
+    2,
+    'Both same-name units under different parents must coexist after Firestore merge'
+  );
+
+  // 6. Files (Per Unit) shows all 5 Medical units AND dynamically includes custom units & new custom parent divisions
+  const fileSections = buildFilesDivisionSections([], merged);
+  const medSection = fileSections.find((s) => s.id === 'Medical');
+  assert.deepEqual(
+    medSection?.slots.map((s) => s.displayName),
+    ['Medis', 'IPD', 'OPD', 'Critical', 'MCU']
+  );
+  const nursingSection = fileSections.find((s) => s.id === 'Nursing');
+  assert.ok(
+    nursingSection?.slots.some((s) => s.primaryUnit === 'Poli Khusus'),
+    'Newly added unit under Nursing must appear inside Nursing folder section'
+  );
+  const customParentSection = fileSections.find((s) => s.id === 'Pelayanan Baru');
+  assert.ok(
+    customParentSection?.slots.some((s) => s.primaryUnit === 'Poli Khusus'),
+    'Unit under newly created parent division must appear under its own parent section'
+  );
+
+  // 7. "+ Tambah Unit" UI order (Pilih Semua, Hapus Semua, + Tambah Unit), Admin QR gate, and "+ Buat unit induk baru"
+  const selectorSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/HierarchicalUnitSelector.tsx'),
+    'utf8'
+  );
+  const idxPilihSemua = selectorSrc.indexOf('Pilih Semua');
+  const idxHapusSemua = selectorSrc.indexOf('Hapus Semua');
+  const idxTambahUnit = selectorSrc.indexOf('<span>Tambah Unit</span>');
+  assert.ok(idxPilihSemua > 0 && idxHapusSemua > idxPilihSemua && idxTambahUnit > idxHapusSemua);
+  assert.ok(selectorSrc.includes('canAddUnit && onQuickAddUnit'));
+  assert.ok(selectorSrc.includes('+ Buat unit induk baru'));
+});
+
 

@@ -220,10 +220,11 @@ export const OFFICIAL_DEPARTMENT_UNIT_CODES: OfficialCodeRow[] = [
  * 1. Medical, 2. Ancillary, 3. Komite, 4. Nursing, 5. Management
  */
 export const DEFAULT_MASTER_UNITS: UnitMasterEntry[] = [
-  // 1. Medical
-  { id: 'unit-ipd', code: 'MED', name: 'IPD', divisionCode: 'MED', division: 'Medical', aliases: ['Medis'], active: true },
+  // 1. Medical (Medis dipertahankan + IPD, OPD, Critical, MCU)
+  { id: 'unit-medis', code: 'MED', name: 'Medis', divisionCode: 'MED', division: 'Medical', active: true },
+  { id: 'unit-ipd', code: 'IPD', name: 'IPD', divisionCode: 'MED', division: 'Medical', active: true },
   { id: 'unit-opd', code: 'OPD', name: 'OPD', divisionCode: 'MED', division: 'Medical', active: true },
-  { id: 'unit-critical', code: 'CRT', name: 'CRITICAL', divisionCode: 'MED', division: 'Medical', active: true },
+  { id: 'unit-critical', code: 'CRT', name: 'Critical', divisionCode: 'MED', division: 'Medical', aliases: ['CRITICAL'], active: true },
   { id: 'unit-mcu', code: 'MCU', name: 'MCU', divisionCode: 'MED', division: 'Medical', active: true },
 
   // 2. Ancillary
@@ -293,8 +294,139 @@ export const UNIT_ALIAS_GROUPS: string[][] = [
   ['QRM (Tim)', 'QRM', 'QR'],
   ['PPI (Tim)', 'PPI'],
   ['MMCK', 'Nursing Quality', 'Keperawatan'],
-  ['IPD', 'Medis'],
 ];
+
+/**
+ * Normalizes unit / parent-unit names by trimming outer spaces and collapsing multiple internal spaces.
+ */
+export function normalizeUnitText(raw: string | undefined | null): string {
+  return String(raw ?? '').trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Formats a unit name together with its parent unit (e.g. "IPD (Medical)", "IPD 7 (Nursing)")
+ * for flat / cross-parent views so identically or similarly named units are never confused.
+ */
+export function formatUnitWithParentLabel(
+  unitName: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS,
+  preferredDivision?: string
+): string {
+  const cleanName = stripUnitWordPrefix(normalizeUnitText(unitName));
+  if (!cleanName) return '';
+  const cleanPreferred = normalizeUnitText(preferredDivision);
+  if (cleanPreferred) {
+    return `${cleanName} (${cleanPreferred})`;
+  }
+  const exactMatch = masterUnits.find(
+    (entry) => normalizeUnitText(entry.name).toLowerCase() === cleanName.toLowerCase() && entry.division?.trim()
+  );
+  if (exactMatch?.division?.trim()) {
+    return `${cleanName} (${exactMatch.division.trim()})`;
+  }
+  const aliasMatch = masterUnits.find(
+    (entry) => areUnitsEquivalent(entry.name, cleanName, [entry]) && entry.division?.trim()
+  );
+  if (aliasMatch?.division?.trim()) {
+    return `${cleanName} (${aliasMatch.division.trim()})`;
+  }
+  return cleanName;
+}
+
+/**
+ * Merges canonical DEFAULT_MASTER_UNITS with persisted/Firestore unit records keyed by unique ID
+ * (and parent+name for custom entries) so:
+ * - Existing & newly added custom units are never deleted or overwritten.
+ * - Same unit names under DIFFERENT parent units coexist safely.
+ * - Canonical Medical units (Medis, IPD, OPD, Critical, MCU) are always available even after upgrading older localStorage snapshots.
+ */
+export function mergeCanonicalMasterUnits(
+  existingUnits: UnitMasterEntry[] = [],
+  incomingUnits: UnitMasterEntry[] = []
+): UnitMasterEntry[] {
+  const canonicalById = new Map(DEFAULT_MASTER_UNITS.map((u) => [u.id, u]));
+  const byId = new Map<string, UnitMasterEntry>();
+  const idByParentName = new Map<string, string>();
+
+  const makeParentNameKey = (u: UnitMasterEntry) =>
+    `${normalizeUnitText(u.division).toLowerCase()}::${normalizeUnitText(u.name).toLowerCase()}`;
+
+  const upsert = (raw: UnitMasterEntry, preferIncoming: boolean) => {
+    const cleanName = normalizeUnitText(raw.name);
+    if (!cleanName) return;
+    const cleanDiv = normalizeUnitText(raw.division) || undefined;
+    const normalized: UnitMasterEntry = {
+      ...raw,
+      name: cleanName,
+      division: cleanDiv,
+      code: normalizeUnitText(raw.code).toUpperCase() || 'UNIT',
+    };
+
+    // Upgrade legacy localStorage entries for canonical Medical units cleanly without losing custom units
+    if (normalized.id === 'unit-ipd' && Array.isArray(normalized.aliases)) {
+      const filteredAliases = normalized.aliases.filter((a) => a.trim().toLowerCase() !== 'medis');
+      normalized.aliases = filteredAliases.length > 0 ? filteredAliases : undefined;
+      if (normalized.code === 'MED') normalized.code = 'IPD';
+    }
+    if (normalized.id === 'unit-critical' && normalized.name === 'CRITICAL') {
+      normalized.name = 'Critical';
+      normalized.aliases = Array.from(new Set([...(normalized.aliases ?? []), 'CRITICAL']));
+    }
+
+    const pnKey = makeParentNameKey(normalized);
+    const existingById = byId.get(normalized.id);
+    if (existingById) {
+      if (preferIncoming) {
+        byId.set(normalized.id, {
+          ...existingById,
+          ...normalized,
+          aliases: normalized.aliases ?? existingById.aliases,
+          divisionCode: normalized.divisionCode ?? existingById.divisionCode,
+        });
+      }
+      idByParentName.set(pnKey, normalized.id);
+      return;
+    }
+
+    const matchedIdByKey = idByParentName.get(pnKey);
+    if (matchedIdByKey && byId.has(matchedIdByKey)) {
+      if (preferIncoming) {
+        const prev = byId.get(matchedIdByKey)!;
+        byId.set(matchedIdByKey, {
+          ...prev,
+          ...normalized,
+          id: matchedIdByKey,
+          aliases: normalized.aliases ?? prev.aliases,
+          divisionCode: normalized.divisionCode ?? prev.divisionCode,
+        });
+      }
+      return;
+    }
+
+    byId.set(normalized.id, normalized);
+    idByParentName.set(pnKey, normalized.id);
+  };
+
+  // Seed canonical defaults first so Medis, IPD, OPD, Critical, MCU are guaranteed present
+  for (const unit of DEFAULT_MASTER_UNITS) {
+    upsert(unit, false);
+  }
+  // Apply locally persisted overrides & custom units
+  for (const unit of existingUnits) {
+    // Keep canonical Medis & Medical units distinct
+    if (canonicalById.has(unit.id)) {
+      upsert(unit, true);
+    } else {
+      upsert(unit, true);
+    }
+  }
+  // Apply authoritative Firestore records (always winning on matching ID)
+  for (const unit of incomingUnits) {
+    upsert(unit, true);
+  }
+
+  return Array.from(byId.values());
+}
 
 /**
  * Checks whether two unit names refer to the same canonical unit (including Master Unit aliases).
@@ -430,9 +562,28 @@ export function groupMasterUnitsByDivision(
     }
   }
 
-  const remaining = masterUnits.filter((u) => u.active && !usedIds.has(u.id));
-  if (remaining.length > 0) {
-    grouped.push({ division: 'Lainnya', units: remaining });
+  const customDivMap = new Map<string, { division: string; units: UnitMasterEntry[] }>();
+  const unassigned: UnitMasterEntry[] = [];
+  for (const unit of masterUnits) {
+    if (!unit.active || usedIds.has(unit.id)) continue;
+    const rawDiv = (unit.division ?? '').trim();
+    if (!rawDiv) {
+      unassigned.push(unit);
+      continue;
+    }
+    const key = rawDiv.toLowerCase();
+    const bucket = customDivMap.get(key);
+    if (bucket) {
+      bucket.units.push(unit);
+    } else {
+      customDivMap.set(key, { division: rawDiv, units: [unit] });
+    }
+  }
+  for (const bucket of customDivMap.values()) {
+    grouped.push(bucket);
+  }
+  if (unassigned.length > 0) {
+    grouped.push({ division: 'Lainnya', units: unassigned });
   }
   return grouped;
 }
@@ -510,7 +661,7 @@ export interface FilesDivisionUnitSlot {
 }
 
 export interface FilesDivisionSection {
-  id: 'Medical' | 'Ancillary' | 'Komite' | 'Nursing' | 'Management' | 'Lainnya';
+  id: string;
   title: string;
   subtitle: string;
   slots: FilesDivisionUnitSlot[];
@@ -541,9 +692,10 @@ const CORE_FILES_DIVISIONS: Array<{
     title: 'Medical',
     subtitle: 'Pelayanan Medis',
     units: [
-      { displayName: 'IPD', primaryUnit: 'IPD', matchUnits: ['IPD', 'Medis'] },
+      { displayName: 'Medis', primaryUnit: 'Medis', matchUnits: ['Medis'] },
+      { displayName: 'IPD', primaryUnit: 'IPD', matchUnits: ['IPD'] },
       { displayName: 'OPD', primaryUnit: 'OPD', matchUnits: ['OPD'] },
-      { displayName: 'CRITICAL', primaryUnit: 'CRITICAL', matchUnits: ['CRITICAL'] },
+      { displayName: 'Critical', primaryUnit: 'Critical', matchUnits: ['Critical', 'CRITICAL'] },
       { displayName: 'MCU', primaryUnit: 'MCU', matchUnits: ['MCU'] },
     ],
   },
@@ -657,12 +809,13 @@ export function getFilesUnitDisplayName(unit: HospitalUnit): string {
 }
 
 /**
- * Builds the 5-division folder sections (Medical, Ancillary, Nursing, Komite, Management)
- * matching MHKN's official organizational table, while keeping any custom/legacy units
- * that hold documents visible so zero existing documents are hidden or lost.
+ * Builds division folder sections (Medical, Ancillary, Komite, Nursing, Management + any custom
+ * parent units from Master Data Unit) while keeping every active master unit and any legacy unit
+ * holding documents visible so zero existing or newly added units are hidden or lost.
  */
 export function buildFilesDivisionSections(
-  extraUnitsWithDocs: HospitalUnit[] = []
+  extraUnitsWithDocs: HospitalUnit[] = [],
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
 ): FilesDivisionSection[] {
   const mappedLower = new Set<string>();
   const sections: FilesDivisionSection[] = CORE_FILES_DIVISIONS.map((div) => {
@@ -682,6 +835,51 @@ export function buildFilesDivisionSections(
       slots,
     };
   });
+
+  // Dynamically include all active Master Data Units under their exact parent division
+  // (including newly created units and newly created parent divisions, and allowing same unit names under different parents)
+  for (const unit of masterUnits) {
+    if (!unit.active) continue;
+    const cleanName = normalizeUnitText(unit.name);
+    if (!cleanName) continue;
+    const cleanDivision = normalizeUnitText(unit.division);
+    const displayName = stripUnitWordPrefix(cleanName);
+    const lowerName = cleanName.toLowerCase();
+    const matchUnits = Array.from(
+      new Set<HospitalUnit>([cleanName, ...(unit.aliases ?? [])].filter(Boolean))
+    );
+
+    if (cleanDivision) {
+      let targetSection = sections.find(
+        (sec) => sec.id.toLowerCase() === cleanDivision.toLowerCase()
+      );
+      if (!targetSection) {
+        targetSection = {
+          id: cleanDivision,
+          title: cleanDivision,
+          subtitle: 'Unit Induk',
+          slots: [],
+        };
+        sections.push(targetSection);
+      }
+
+      const alreadyInSection = targetSection.slots.some(
+        (slot) =>
+          slot.primaryUnit.toLowerCase() === lowerName ||
+          slot.displayName.toLowerCase() === displayName.toLowerCase() ||
+          slot.matchUnits.some((m) => m.toLowerCase() === lowerName)
+      );
+      if (!alreadyInSection) {
+        targetSection.slots.push({
+          slotKey: `${targetSection.id}::${unit.id || displayName}`,
+          displayName,
+          primaryUnit: cleanName,
+          matchUnits,
+        });
+      }
+      matchUnits.forEach((m) => mappedLower.add(m.toLowerCase()));
+    }
+  }
 
   const unmatched: FilesDivisionUnitSlot[] = [];
   const seenUnmatched = new Set<string>();

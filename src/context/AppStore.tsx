@@ -27,6 +27,7 @@ import {
   subscribeFirestoreAccounts,
   subscribeFirestoreNotifications,
   subscribeFirestoreNumberingRequests,
+  subscribeFirestoreUnits,
   updateCurrentUserFirebaseEmail,
   updateCurrentUserFirebasePassword,
 } from '../firebase';
@@ -73,7 +74,12 @@ import type {
   WorkflowEventType,
   WorkflowSubStatus,
 } from '../types/qr';
-import { DEFAULT_MASTER_UNITS, getAllAvailableUnits } from '../data/masterData';
+import {
+  DEFAULT_MASTER_UNITS,
+  getAllAvailableUnits,
+  mergeCanonicalMasterUnits,
+  normalizeUnitText,
+} from '../data/masterData';
 import {
   TRIAL_ARRO_ACCOUNTS,
   createSeedAccreditation,
@@ -85,6 +91,7 @@ import {
   createSeedUsers,
 } from '../data/seedData';
 import { createMhknPenomoranDocuments } from '../data/mhknMasterPenomoranData';
+import { generateReviewFormPdfBlob } from '../utils/reviewFormGenerator';
 import {
   DIREKTUR_READONLY_MESSAGE,
   PENDING_DOC_NUMBER_LABEL,
@@ -138,7 +145,12 @@ import {
   validateStageTransition,
   type RevisionHistoryFieldChange,
 } from '../utils/documentLogic';
-import { formatAccountScopeSummary } from '../utils/unitHierarchy';
+import {
+  buildUniqueMasterUnitId,
+  formatAccountScopeSummary,
+  generateUnitCodeFromName,
+  isDuplicateUnitInParent,
+} from '../utils/unitHierarchy';
 import {
   INCOMPLETE_REVIEW_ERROR_MESSAGE,
   formatMissingFieldsSummary,
@@ -615,7 +627,7 @@ interface AppStoreValue {
     recommendation?: string;
     reviewerName: string;
     reviewerTitle: string;
-    formFile: File;
+    formFile?: File | null;
     revisionFile?: File | null;
     linkedReviewId?: string;
   }) => Promise<{ ok: boolean; record?: DocumentReviewRecord; error?: string }>;
@@ -625,6 +637,10 @@ interface AppStoreValue {
     decision: 'approved' | 'follow_up';
     followUpNote?: string;
   }) => { ok: boolean; statusAfterApproval?: 'berlaku' | 'expired'; error?: string };
+  resolveQrReviewPdfBinary: (
+    reviewId: string,
+    fallbackVaultKey?: string
+  ) => Promise<string | null>;
   requestDocumentSocialization: (docId: string) => { ok: boolean; error?: string };
   submitDocumentSocialization: (
     docId: string,
@@ -701,7 +717,12 @@ interface AppStoreValue {
     notes?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   deletePokjaFile: (fileId: string) => Promise<{ ok: boolean; error?: string }>;
-  addMasterUnit: (input: { name: string; code: string; division?: string }) => { ok: boolean; error?: string };
+  addMasterUnit: (input: {
+    name: string;
+    code?: string;
+    division?: string;
+    isNewParent?: boolean;
+  }) => { ok: boolean; error?: string; unit?: UnitMasterEntry; isNewParent?: boolean };
   updateMasterUnit: (
     unitId: string,
     patch: { name: string; code: string; division?: string }
@@ -907,7 +928,7 @@ function loadInitialState(): PersistedState {
             : [],
           masterUnits:
             Array.isArray(parsed.masterUnits) && parsed.masterUnits.length > 0
-              ? parsed.masterUnits
+              ? mergeCanonicalMasterUnits(parsed.masterUnits)
               : DEFAULT_MASTER_UNITS,
           pokjaFiles: Array.isArray(parsed.pokjaFiles) ? parsed.pokjaFiles : [],
           umands: Array.isArray(parsed.umands) ? parsed.umands : createSeedUmands(),
@@ -1248,9 +1269,18 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
     });
 
+    const unsubUnits = subscribeFirestoreUnits(subScope.isAdmin, (remoteUnits) => {
+      if (remoteUnits.length === 0) return;
+      setState((prev) => ({
+        ...prev,
+        masterUnits: mergeCanonicalMasterUnits(prev.masterUnits, remoteUnits),
+      }));
+    });
+
     return () => {
       unsubNotifs();
       unsubNumReqs();
+      unsubUnits();
     };
   }, [
     isFirebaseAuthenticated,
@@ -1770,11 +1800,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setState((prev) => {
           let nextUnits = prev.masterUnits;
           if (fbUnits.length > 0) {
-            const unitMap = new Map(prev.masterUnits.map((u) => [u.name.toLowerCase(), u]));
-            for (const u of fbUnits) {
-              unitMap.set(u.name.toLowerCase(), u);
-            }
-            nextUnits = Array.from(unitMap.values());
+            nextUnits = mergeCanonicalMasterUnits(prev.masterUnits, fbUnits);
           }
           let nextDocs = prev.documents;
           if (fbDocs.length > 0) {
@@ -2220,7 +2246,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           sequenceNumber = generated.sequenceNumber;
         } else {
           const error =
-            'Menunggu penomoran dari QR. Untuk Pedoman, Panduan, dan SK, ajukan penomoran ke Departemen QR terlebih dahulu sebelum Input Dokumen.';
+            'Menunggu penomoran dari QR. Untuk Kebijakan, Pedoman, Panduan, dan SK, ajukan penomoran ke Departemen QR terlebih dahulu sebelum Input Dokumen.';
           addToast({
             type: 'warning',
             title: 'Menunggu penomoran dari QR',
@@ -8157,40 +8183,94 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const addMasterUnit: AppStoreValue['addMasterUnit'] = useCallback(
     (input) => {
       if (!currentUser || !canManageMasterUnits(currentUser)) {
-        return { ok: false, error: 'Hanya Admin Departemen QR yang berwenang mengelola Master Data Unit.' };
+        return {
+          ok: false,
+          error: 'Hanya Admin Departemen QR yang berwenang mengelola Master Data Unit.',
+        };
       }
-      const cleanName = input.name.trim();
-      const cleanCode = input.code.trim().toUpperCase();
-      if (!cleanName || !cleanCode) {
-        return { ok: false, error: 'Nama unit dan kode unit wajib diisi.' };
+      const cleanName = normalizeUnitText(input.name);
+      const cleanDivision = normalizeUnitText(input.division);
+      if (!cleanName) {
+        return { ok: false, error: 'Nama unit wajib diisi.' };
       }
-      if (
-        state.masterUnits.some(
-          (u) => u.name.toLowerCase() === cleanName.toLowerCase()
-        )
-      ) {
-        return { ok: false, error: `Unit "${cleanName}" sudah terdaftar pada Master Data Unit.` };
+      if (cleanName.length > 40) {
+        return { ok: false, error: 'Nama unit maksimal 40 karakter.' };
       }
+      if (cleanDivision.length > 40) {
+        return { ok: false, error: 'Nama unit induk maksimal 40 karakter.' };
+      }
+      const cleanCode =
+        normalizeUnitText(input.code).toUpperCase().slice(0, 12) ||
+        generateUnitCodeFromName(cleanName);
+      if (!cleanCode) {
+        return { ok: false, error: 'Kode unit tidak valid.' };
+      }
+      if (isDuplicateUnitInParent(state.masterUnits, cleanName, cleanDivision)) {
+        return {
+          ok: false,
+          error: cleanDivision
+            ? `Unit "${cleanName}" sudah terdaftar di bawah unit induk ${cleanDivision}.`
+            : `Unit "${cleanName}" sudah terdaftar pada Master Data Unit.`,
+        };
+      }
+
+      const existingParent = cleanDivision
+        ? state.masterUnits.find(
+            (u) =>
+              normalizeUnitText(u.division).toLowerCase() === cleanDivision.toLowerCase()
+          )?.division
+        : undefined;
+      const resolvedDivision = existingParent || cleanDivision || undefined;
+      const createdNewParent = Boolean(
+        resolvedDivision && (!existingParent || input.isNewParent)
+      );
+
       const entry: UnitMasterEntry = {
-        id: `unit-${Date.now()}`,
+        id: buildUniqueMasterUnitId(resolvedDivision ?? 'umum', cleanName, state.masterUnits),
         name: cleanName,
         code: cleanCode,
-        division: input.division?.trim() || undefined,
+        division: resolvedDivision,
         active: true,
+      };
+      const nowIso = currentUtcTimestamp();
+      const wibStamp = formatWibDateTime(nowIso);
+      const auditEntry: DocumentAuditEntry = {
+        id: `aud-unit-add-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        docId: `unit:${entry.id}`,
+        docNumber: entry.code,
+        docTitle: `Master Data Unit · ${entry.name}`,
+        docUnit: entry.name,
+        action: 'create',
+        actionLabel: 'Tambah Unit Baru',
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorRole: currentUser.title,
+        actorUnit: currentUser.unit,
+        timestamp: nowIso,
+        details: resolvedDivision
+          ? createdNewParent
+            ? `${currentUser.name} menambahkan unit "${entry.name}" di bawah unit induk baru "${resolvedDivision}" (${wibStamp}).`
+            : `${currentUser.name} menambahkan unit "${entry.name}" di bawah unit induk "${resolvedDivision}" (${wibStamp}).`
+          : `${currentUser.name} menambahkan unit "${entry.name}" (${entry.code}) (${wibStamp}).`,
       };
       setState((prev) => ({
         ...prev,
         masterUnits: [...prev.masterUnits, entry],
+        auditLogs: [auditEntry, ...prev.auditLogs],
       }));
       if (auth.currentUser && firebaseAdminRef.current) {
         void saveFirestoreUnit(entry).catch(() => {});
       }
       addToast({
         type: 'success',
-        title: 'Unit Baru Ditambahkan',
-        description: `${entry.name} (${entry.code}) langsung aktif di seluruh menu SiKENDI.`,
+        title: resolvedDivision
+          ? `Unit ${entry.name} ditambahkan di bawah ${resolvedDivision}`
+          : `Unit ${entry.name} ditambahkan`,
+        description: resolvedDivision
+          ? `Tersimpan permanen di Master Data Unit (${resolvedDivision}) dan langsung aktif di seluruh menu.`
+          : `${entry.name} (${entry.code}) langsung aktif di seluruh menu SiKENDI.`,
       });
-      return { ok: true };
+      return { ok: true, unit: entry, isNewParent: createdNewParent };
     },
     [currentUser, state.masterUnits, addToast]
   );
@@ -8200,19 +8280,21 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!currentUser || !canManageMasterUnits(currentUser)) {
         return { ok: false, error: 'Hanya Admin Departemen QR yang berwenang mengubah Master Data Unit.' };
       }
-      const cleanName = patch.name.trim();
-      const cleanCode = patch.code.trim().toUpperCase();
+      const cleanName = normalizeUnitText(patch.name);
+      const cleanCode = normalizeUnitText(patch.code).toUpperCase();
       if (!cleanName || !cleanCode) {
         return { ok: false, error: 'Nama unit dan kode unit wajib diisi.' };
       }
-      if (
-        state.masterUnits.some(
-          (u) => u.id !== unitId && u.name.toLowerCase() === cleanName.toLowerCase()
-        )
-      ) {
-        return { ok: false, error: `Nama unit "${cleanName}" sudah digunakan.` };
-      }
       const existingUnit = state.masterUnits.find((u) => u.id === unitId);
+      const targetDivision = normalizeUnitText(patch.division) || existingUnit?.division || '';
+      if (isDuplicateUnitInParent(state.masterUnits, cleanName, targetDivision, unitId)) {
+        return {
+          ok: false,
+          error: targetDivision
+            ? `Nama unit "${cleanName}" sudah digunakan di bawah unit induk ${targetDivision}.`
+            : `Nama unit "${cleanName}" sudah digunakan.`,
+        };
+      }
       const nextAliases = Array.from(
         new Set([
           ...(existingUnit?.aliases ?? []),
@@ -8522,9 +8604,6 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!payload.reviewerName.trim() || !payload.reviewerTitle.trim()) {
         return { ok: false, error: 'Nama reviewer dan jabatan wajib diisi.' };
       }
-      if (!payload.formFile) {
-        return { ok: false, error: 'Upload hasil Formulir Review Dokumen (PDF/DOCX) bersifat wajib.' };
-      }
 
       try {
         const nowLabel = currentUtcTimestamp();
@@ -8544,15 +8623,20 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             : 'Admin QR';
 
         const reviewId = `rev-${target.id}-${Date.now()}`;
-        const formVaultKey = `doc_review_form:${reviewId}`;
-        const formDataUrl = await blobToBase64DataUrl(payload.formFile);
-        await putVaultFile({
-          key: formVaultKey,
-          fileName: payload.formFile.name,
-          dataUrl: formDataUrl,
-          mimeType: payload.formFile.type || 'application/pdf',
-          updatedAt: nowLabel,
-        });
+        let formVaultKey: string | undefined;
+        let formFileName: string | undefined;
+        if (payload.formFile) {
+          formVaultKey = `doc_review_form:${reviewId}`;
+          formFileName = payload.formFile.name;
+          const formDataUrl = await blobToBase64DataUrl(payload.formFile);
+          await putVaultFile({
+            key: formVaultKey,
+            fileName: payload.formFile.name,
+            dataUrl: formDataUrl,
+            mimeType: payload.formFile.type || 'application/pdf',
+            updatedAt: nowLabel,
+          });
+        }
 
         let revisionVaultKey: string | undefined;
         let revisionFileName: string | undefined;
@@ -8587,10 +8671,19 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         // 2-Stage Review Flow:
         // Stage 1: Unit Review (Kanit / Kadep / Kadiv — unified reviewer tier) -> immediately forwarded to QR
-        // Stage 2: QR Approval
-        const reviewRecord: DocumentReviewRecord = {
+        // Stage 2: QR Approval (auto-generates official PDF saved for QR-only access)
+        let approvedPdfFileName: string | undefined;
+        let approvedPdfVaultKey: string | undefined;
+        let approvedPdfServerId: string | undefined;
+
+        const baseReviewRecord: DocumentReviewRecord = {
           id: reviewId,
           docId: target.id,
+          docNumber: target.docNumber,
+          docTitle: target.title,
+          unit: target.unit,
+          category: target.category,
+          effectiveDate: target.effectiveDate,
           reviewYear,
           reviewDate: effectiveReviewDate,
           revisionLabel: (payload.revisionLabel ?? target.version ?? '').trim(),
@@ -8604,7 +8697,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           outcome: payload.outcome,
           notes: (payload.notes ?? '').trim(),
           recommendation: (payload.recommendation ?? '').trim(),
-          formFileName: payload.formFile.name,
+          formFileName,
           formVaultKey,
           revisionFileName,
           revisionVaultKey,
@@ -8621,10 +8714,72 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ? {
                 qrDecision: 'approved' as const,
                 qrApprovedBy: currentUser.name,
+                qrApprovedTitle: currentUser.title,
                 qrApprovedAt: nowLabel,
                 statusAfterApproval: directQrStatus,
               }
             : {}),
+        };
+
+        if (isAdminQr) {
+          try {
+            const pdfBlob = await generateReviewFormPdfBlob(target, baseReviewRecord, {
+              category: target.category,
+              unit: target.unit,
+              effectiveDate: target.effectiveDate,
+              reviewDate: effectiveReviewDate,
+              outcome: payload.outcome,
+              changeDescription: baseReviewRecord.changeDescription,
+              reviewerName: baseReviewRecord.reviewerName,
+              functionalUnit: baseReviewRecord.functionalUnit,
+              reviewerTitle: baseReviewRecord.reviewerTitle,
+              qrApprovedBy: currentUser.name,
+              qrApprovedTitle: currentUser.title,
+              qrApprovedAt: nowLabel,
+            });
+            const safeStem = (target.docNumber || target.title || reviewId)
+              .replace(/[^a-zA-Z0-9_-]+/g, '_')
+              .slice(0, 48);
+            approvedPdfFileName = `Formulir_Review_QR_${safeStem}_${reviewYear}.pdf`;
+            approvedPdfVaultKey = `doc_review_approved_pdf:${reviewId}`;
+            approvedPdfServerId = reviewId;
+            const pdfDataUrl = await blobToBase64DataUrl(pdfBlob);
+            await putVaultFile({
+              key: approvedPdfVaultKey,
+              fileName: approvedPdfFileName,
+              dataUrl: pdfDataUrl,
+              mimeType: 'application/pdf',
+              updatedAt: nowLabel,
+            });
+            if (typeof fetch !== 'undefined') {
+              const headers: Record<string, string> = {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+              };
+              if (authTokenRef.current) {
+                headers.Authorization = `Bearer ${authTokenRef.current}`;
+              }
+              void fetch('/api/review-pdf', {
+                method: 'POST',
+                credentials: 'include',
+                headers,
+                body: JSON.stringify({
+                  reviewId,
+                  fileName: approvedPdfFileName,
+                  pdfBase64: pdfDataUrl,
+                }),
+              }).catch(() => {});
+            }
+          } catch {
+            // Non-fatal: approval still completes even if PDF serialization fails in headless tests
+          }
+        }
+
+        const reviewRecord: DocumentReviewRecord = {
+          ...baseReviewRecord,
+          approvedPdfFileName,
+          approvedPdfVaultKey,
+          approvedPdfServerId,
         };
 
         const nextReviewHistory = [reviewRecord, ...(target.reviewHistory ?? [])];
@@ -8647,11 +8802,13 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               actorRole: currentUser.title,
               timestamp: nowLabel,
               note: isUnitReviewer
-                ? `Tahap 1 Review Unit oleh ${roleLabelId} (${payload.reviewerName.trim()} · ${reviewYear}): ${outcomeLabel}. Formulir (${payload.formFile.name}) diunggah dan langsung diteruskan ke QR untuk Approval.`
-                : `Review Dokumen langsung disetujui QR (${reviewYear}): ${outcomeLabel}. Status dokumen ditetapkan ${directQrStatus === 'berlaku' ? 'BERLAKU' : 'EXPIRED'} berdasarkan Tanggal Efektif.`,
+                ? `Tahap 1 Review Unit oleh ${roleLabelId} (${payload.reviewerName.trim()} · ${reviewYear}): ${outcomeLabel}. Hasil review langsung diteruskan ke QR untuk Approval.`
+                : `Review Dokumen langsung disetujui QR (${reviewYear}): ${outcomeLabel}. Status dokumen ditetapkan ${directQrStatus === 'berlaku' ? 'BERLAKU' : 'EXPIRED'} berdasarkan Tanggal Efektif.${approvedPdfFileName ? ` PDF hasil review otomatis tersimpan (${approvedPdfFileName}).` : ''}`,
             },
           ],
         };
+
+        const isRevisionGuidanceNeeded = isAdminQr && payload.outcome === 'perlu_revisi';
 
         const notif = makeWorkflowEvent({
           eventType: isUnitReviewer ? 'review_forwarded_to_qr' : 'review_approved_by_qr',
@@ -8663,10 +8820,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ? `Review Unit (${roleLabelId}) Menunggu Approval QR: ${updatedDoc.title}`
             : `Review Dokumen Disetujui QR: ${updatedDoc.title}`,
           description: isUnitReviewer
-            ? `${payload.reviewerName.trim()} (${roleLabelId} · ${updatedDoc.unit}) menyelesaikan Review Unit (${payload.formFile.name}) dan langsung meneruskan ke Departemen QR untuk Approval.`
+            ? `${payload.reviewerName.trim()} (${roleLabelId} · ${updatedDoc.unit}) menyelesaikan Review Unit dan langsung meneruskan ke Departemen QR untuk Approval.`
+            : isRevisionGuidanceNeeded
+            ? `QR menyetujui hasil review ${updatedDoc.title} (ada perubahan dokumen). Silakan input dokumen revisi di Document Management.`
             : `QR menyetujui hasil review ${updatedDoc.title}. Status dokumen: ${directQrStatus === 'berlaku' ? 'BERLAKU' : 'EXPIRED'}.`,
           severity: 'info',
-          targetAction: 'review_dokumen',
+          targetAction: isRevisionGuidanceNeeded ? 'document_detail' : 'review_dokumen',
           timestamp: nowLabel,
           recipientRoles: isUnitReviewer ? ['admin_qr'] : ['kanit', 'kadep', 'kadiv'],
         });
@@ -8680,7 +8839,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           newStatus: isUnitReviewer
             ? 'Menunggu Approval Review QR'
             : `Disetujui QR (${directQrStatus.toUpperCase()})`,
-          details: `${currentUser.name} (${roleLabelId} · ${currentUser.title}) mengirimkan Formulir Review Dokumen "${updatedDoc.title}" (${updatedDoc.unit}) — ${payload.formFile.name} pada ${formatWibDateTime(nowLabel)}.`,
+          details: `${currentUser.name} (${roleLabelId} · ${currentUser.title}) menyimpan Formulir Review Dokumen "${updatedDoc.title}" (${updatedDoc.unit})${approvedPdfFileName ? ` — PDF QR: ${approvedPdfFileName}` : formFileName ? ` — ${formFileName}` : ''} pada ${formatWibDateTime(nowLabel)}.`,
         });
 
         setState((prev) => ({
@@ -8705,8 +8864,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ? 'Review Unit Selesai → Diteruskan ke QR'
             : 'Hasil Review Disetujui QR',
           description: isUnitReviewer
-            ? `Formulir ${payload.formFile.name} oleh ${roleLabelId} tersimpan dan langsung masuk antrean Approval Review QR.`
-            : `Status dokumen ditetapkan ${directQrStatus === 'berlaku' ? 'BERLAKU' : 'EXPIRED'} berdasarkan Tanggal Efektif.`,
+            ? `Hasil review oleh ${roleLabelId} tersimpan dan langsung masuk antrean Approval Review QR.`
+            : isRevisionGuidanceNeeded
+            ? 'Review disetujui dan PDF resmi tersimpan (khusus QR). Silakan input dokumen revisi di Document Management.'
+            : `Status dokumen ditetapkan ${directQrStatus === 'berlaku' ? 'BERLAKU' : 'EXPIRED'} dan PDF hasil review resmi tersimpan otomatis (khusus QR).`,
         });
         return { ok: true, record: reviewRecord };
       } catch (err) {
@@ -8737,15 +8898,36 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         computedExpiry && todayWib > computedExpiry ? 'expired' : 'berlaku';
 
       const cleanFollowUpNote = (followUpNote ?? '').trim();
+      const safeStem = (target.docNumber || target.title || reviewId)
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .slice(0, 48);
+      const approvedPdfFileName =
+        decision === 'approved'
+          ? `Formulir_Review_QR_${safeStem}_${existingReview.reviewYear}.pdf`
+          : existingReview.approvedPdfFileName;
+      const approvedPdfVaultKey =
+        decision === 'approved'
+          ? `doc_review_approved_pdf:${reviewId}`
+          : existingReview.approvedPdfVaultKey;
+      const approvedPdfServerId =
+        decision === 'approved' ? reviewId : existingReview.approvedPdfServerId;
+
       const updatedReview: DocumentReviewRecord = {
         ...existingReview,
         workflowStatus: decision === 'approved' ? 'disetujui_qr' : 'perlu_tindak_lanjut',
         qrDecision: decision,
         qrApprovedBy: currentUser.name,
+        qrApprovedTitle: currentUser.title,
         qrApprovedAt: nowLabel,
         qrFollowUpNote: decision === 'follow_up' ? cleanFollowUpNote : undefined,
         statusAfterApproval: decision === 'approved' ? statusAfterApproval : undefined,
+        approvedPdfFileName,
+        approvedPdfVaultKey,
+        approvedPdfServerId,
       };
+
+      const isRevisionGuidanceNeeded =
+        decision === 'approved' && existingReview.outcome === 'perlu_revisi';
 
       // Original PDF & Word files remain 100% synced and intact
       const updatedDoc: HospitalDocument = {
@@ -8764,7 +8946,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               decision === 'approved'
                 ? `Approval Review QR disetujui. Status dokumen ditetapkan ${
                     statusAfterApproval === 'berlaku' ? 'BERLAKU' : 'EXPIRED'
-                  } berdasarkan Tanggal Efektif (${target.effectiveDate || '-'}) / Expired (${computedExpiry || '-'}).`
+                  } berdasarkan Tanggal Efektif (${target.effectiveDate || '-'}) / Expired (${computedExpiry || '-'}).${approvedPdfFileName ? ` PDF hasil review resmi tersimpan otomatis (${approvedPdfFileName}).` : ''}`
                 : `Approval Review QR ditandai Perlu Tindak Lanjut${
                     cleanFollowUpNote ? `: ${cleanFollowUpNote}` : '.'
                   }`,
@@ -8787,15 +8969,17 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             : `Review Perlu Tindak Lanjut QR: ${updatedDoc.title}`,
         description:
           decision === 'approved'
-            ? `Departemen QR menyetujui hasil review dokumen unit ${updatedDoc.unit}. Status dokumen: ${
-                statusAfterApproval === 'berlaku' ? 'BERLAKU' : 'EXPIRED'
-              }.`
+            ? isRevisionGuidanceNeeded
+              ? `Departemen QR menyetujui hasil review dokumen unit ${updatedDoc.unit} (ada perubahan dokumen). Silakan input dokumen revisi di Document Management.`
+              : `Departemen QR menyetujui hasil review dokumen unit ${updatedDoc.unit}. Status dokumen: ${
+                  statusAfterApproval === 'berlaku' ? 'BERLAKU' : 'EXPIRED'
+                }.`
             : `Departemen QR menandai hasil review dokumen unit ${updatedDoc.unit} perlu tindak lanjut${
                 cleanFollowUpNote ? `: ${cleanFollowUpNote}` : '.'
               }`,
         noteSummary: decision === 'follow_up' ? cleanFollowUpNote || undefined : undefined,
         severity: decision === 'approved' ? 'info' : 'warning',
-        targetAction: 'review_dokumen',
+        targetAction: isRevisionGuidanceNeeded ? 'document_detail' : 'review_dokumen',
         timestamp: nowLabel,
         recipientRoles: ['kanit', 'kadep', 'kadiv'],
       });
@@ -8827,6 +9011,57 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         workflowNotifications: [notif, ...prev.workflowNotifications].slice(0, 120),
       }));
 
+      // Auto-generate and store official review PDF in QR-only storage (local vault + backend /api/review-pdf)
+      if (decision === 'approved' && approvedPdfFileName && approvedPdfVaultKey) {
+        void (async () => {
+          try {
+            const pdfBlob = await generateReviewFormPdfBlob(updatedDoc, updatedReview, {
+              category: updatedDoc.category,
+              unit: updatedDoc.unit,
+              effectiveDate: updatedDoc.effectiveDate,
+              reviewDate: updatedReview.reviewDate,
+              outcome: updatedReview.outcome,
+              changeDescription: updatedReview.changeDescription,
+              reviewerName: updatedReview.reviewerName,
+              functionalUnit: updatedReview.functionalUnit,
+              reviewerTitle: updatedReview.reviewerTitle,
+              qrApprovedBy: currentUser.name,
+              qrApprovedTitle: currentUser.title,
+              qrApprovedAt: nowLabel,
+            });
+            const pdfDataUrl = await blobToBase64DataUrl(pdfBlob);
+            await putVaultFile({
+              key: approvedPdfVaultKey,
+              fileName: approvedPdfFileName,
+              dataUrl: pdfDataUrl,
+              mimeType: 'application/pdf',
+              updatedAt: nowLabel,
+            });
+            if (typeof fetch !== 'undefined') {
+              const headers: Record<string, string> = {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+              };
+              if (authTokenRef.current) {
+                headers.Authorization = `Bearer ${authTokenRef.current}`;
+              }
+              await fetch('/api/review-pdf', {
+                method: 'POST',
+                credentials: 'include',
+                headers,
+                body: JSON.stringify({
+                  reviewId,
+                  fileName: approvedPdfFileName,
+                  pdfBase64: pdfDataUrl,
+                }),
+              }).catch(() => {});
+            }
+          } catch {
+            // Non-fatal
+          }
+        })();
+      }
+
       if (auth.currentUser) {
         void saveFirestoreDocumentMetadata(updatedDoc, true).catch(() => {});
         void saveFirestoreDocumentReview(updatedReview, {
@@ -8836,22 +9071,66 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }).catch(() => {});
       }
 
-      addToast({
-        type: decision === 'approved' ? 'success' : 'warning',
-        title:
-          decision === 'approved'
-            ? 'Hasil Review Disetujui QR'
-            : 'Review Ditandai Perlu Tindak Lanjut',
-        description:
-          decision === 'approved'
-            ? `Status dokumen ditetapkan ${
-                statusAfterApproval === 'berlaku' ? 'BERLAKU' : 'EXPIRED'
-              } sesuai Tanggal Efektif (${target.effectiveDate || '-'}).`
-            : 'Notifikasi tindak lanjut telah dikirim kembali ke Kanit dan Kadep/Kadiv unit terkait.',
-      });
+      if (isRevisionGuidanceNeeded) {
+        addToast({
+          type: 'success',
+          title: 'Review Disetujui QR · Lanjut Revisi',
+          description:
+            'PDF hasil review resmi tersimpan (khusus QR). Silakan input dokumen revisi di Document Management.',
+        });
+      } else {
+        addToast({
+          type: decision === 'approved' ? 'success' : 'warning',
+          title:
+            decision === 'approved'
+              ? 'Hasil Review Disetujui QR'
+              : 'Review Ditandai Perlu Tindak Lanjut',
+          description:
+            decision === 'approved'
+              ? `Status dokumen ditetapkan ${
+                  statusAfterApproval === 'berlaku' ? 'BERLAKU' : 'EXPIRED'
+                } sesuai Tanggal Efektif (${target.effectiveDate || '-'}).`
+              : 'Notifikasi tindak lanjut telah dikirim kembali ke Kanit dan Kadep/Kadiv unit terkait.',
+        });
+      }
       return { ok: true, statusAfterApproval };
     },
     [currentUser, state.documents, addToast]
+  );
+
+  const resolveQrReviewPdfBinary: AppStoreValue['resolveQrReviewPdfBinary'] = useCallback(
+    async (reviewId, fallbackVaultKey) => {
+      if (!currentUser || currentUser.role !== 'admin_qr') {
+        return null;
+      }
+      const cleanId = reviewId?.trim();
+      if (cleanId && typeof fetch !== 'undefined') {
+        try {
+          const headers: Record<string, string> = {
+            'X-Requested-With': 'XMLHttpRequest',
+          };
+          if (authTokenRef.current) {
+            headers.Authorization = `Bearer ${authTokenRef.current}`;
+          }
+          const res = await fetch(`/api/review-pdf/${encodeURIComponent(cleanId)}`, {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            return await blobToBase64DataUrl(blob);
+          }
+        } catch {
+          // Fall through to local vault fallback for Admin QR
+        }
+      }
+      if (fallbackVaultKey) {
+        return await resolveVaultBinaryByKey(fallbackVaultKey);
+      }
+      return null;
+    },
+    [currentUser, resolveVaultBinaryByKey]
   );
 
   const requestDocumentSocialization: AppStoreValue['requestDocumentSocialization'] = useCallback(
@@ -9250,6 +9529,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     updateMasterDocumentMeta,
     submitDocumentReview,
     approveDocumentReviewByQr,
+    resolveQrReviewPdfBinary,
     requestDocumentSocialization,
     submitDocumentSocialization,
     updateSocializationByQr,

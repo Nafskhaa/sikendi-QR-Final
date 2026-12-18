@@ -2342,10 +2342,15 @@ test('Revisi SiKENDI 8 Poin: 15 Pokja (222 kode), 31+ unit + legacy, blank Lapor
   const totalCodes = OFFICIAL_POKJA_LIST.reduce((sum, p) => sum + p.standardCodes.length, 0);
   assert.equal(totalCodes, 222);
 
-  // 2. 39 canonical official units across 5 categories + legacy units preserved dynamically (ICU, Keperawatan, FMS/GA)
-  assert.equal(DEFAULT_MASTER_UNITS.length, 39);
+  // 2. 40 canonical official units across 5 categories (including Medis + IPD, OPD, Critical, MCU under Medical) + legacy units preserved dynamically
+  assert.equal(DEFAULT_MASTER_UNITS.length, 40);
   const unitNames = new Set(DEFAULT_MASTER_UNITS.map((u) => u.name));
   for (const requiredUnit of [
+    'Medis',
+    'IPD',
+    'OPD',
+    'Critical',
+    'MCU',
     'IGD',
     'Farmasi',
     'Radiologi',

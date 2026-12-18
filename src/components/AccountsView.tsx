@@ -530,6 +530,46 @@ export const AccountsView: React.FC = () => {
     });
   };
 
+  const handleQuickAddCreateUnit = (input: {
+    name: string;
+    parentUnit: string;
+    isNewParent: boolean;
+  }) => {
+    const res = addMasterUnit({
+      name: input.name,
+      division: input.parentUnit,
+      isNewParent: input.isNewParent,
+    });
+    if (!res.ok || !res.unit) {
+      return { ok: false, error: res.error ?? 'Gagal menambahkan unit baru.' };
+    }
+    const createdUnit = res.unit;
+    const resolvedParent = createdUnit.division ?? input.parentUnit;
+    // Automatically check the newly added unit for the account currently being created
+    // (except for Admin QR & Direktur whose scope is all units), keeping all filled fields intact.
+    if (role !== 'admin_qr' && role !== 'direktur') {
+      const nextSelected = managedUnits.some(
+        (u) => u.trim().toLowerCase() === createdUnit.name.trim().toLowerCase()
+      )
+        ? managedUnits
+        : [...managedUnits, createdUnit.name];
+      setManagedUnits(nextSelected);
+      const nextPrimary = unit.trim() && nextSelected.some((u) => u.toLowerCase() === unit.toLowerCase())
+        ? unit
+        : createdUnit.name;
+      setUnit(nextPrimary);
+      const nextParent = parentUnit || resolvedParent;
+      setParentUnit(nextParent);
+      syncAutoCreateTitle({
+        nextRole: role,
+        nextPosition: positionLevel,
+        nextUnit: nextPrimary,
+        nextParent,
+      });
+    }
+    return { ok: true, unitName: createdUnit.name, parentUnit: resolvedParent };
+  };
+
   const handleSetEditPrimaryUnit = (nextUnit: HospitalUnit) => {
     if (!nextUnit) return;
     setEditUnit(nextUnit);
@@ -627,6 +667,40 @@ export const AccountsView: React.FC = () => {
     setEditManagedUnits([]);
     setEditUnit('');
     setEditParentUnit(undefined);
+  };
+
+  const handleQuickAddEditUnit = (input: {
+    name: string;
+    parentUnit: string;
+    isNewParent: boolean;
+  }) => {
+    const res = addMasterUnit({
+      name: input.name,
+      division: input.parentUnit,
+      isNewParent: input.isNewParent,
+    });
+    if (!res.ok || !res.unit) {
+      return { ok: false, error: res.error ?? 'Gagal menambahkan unit baru.' };
+    }
+    const createdUnit = res.unit;
+    const resolvedParent = createdUnit.division ?? input.parentUnit;
+    // Automatically check the newly added unit for the account currently being edited
+    // (except Admin QR & Direktur), keeping all already-filled form fields intact.
+    if (editRole !== 'admin_qr' && editRole !== 'direktur') {
+      const nextSelected = editManagedUnits.some(
+        (u) => u.trim().toLowerCase() === createdUnit.name.trim().toLowerCase()
+      )
+        ? editManagedUnits
+        : [...editManagedUnits, createdUnit.name];
+      setEditManagedUnits(nextSelected);
+      const nextPrimary =
+        editUnit.trim() && nextSelected.some((u) => u.toLowerCase() === editUnit.toLowerCase())
+          ? editUnit
+          : createdUnit.name;
+      setEditUnit(nextPrimary);
+      setEditParentUnit(editParentUnit || resolvedParent);
+    }
+    return { ok: true, unitName: createdUnit.name, parentUnit: resolvedParent };
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1293,6 +1367,8 @@ export const AccountsView: React.FC = () => {
                 onSelectAll={handleSelectAllCreateUnits}
                 onClearAll={handleClearAllCreateUnits}
                 idPrefix="create-unit-tree"
+                canAddUnit={currentUser.role === 'admin_qr'}
+                onQuickAddUnit={handleQuickAddCreateUnit}
               />
 
               <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5 text-[11px] text-emerald-900 flex items-start gap-2">
@@ -1495,6 +1571,8 @@ export const AccountsView: React.FC = () => {
                 onSelectAll={handleSelectAllEditUnits}
                 onClearAll={handleClearAllEditUnits}
                 idPrefix="edit-unit-tree"
+                canAddUnit={currentUser.role === 'admin_qr'}
+                onQuickAddUnit={handleQuickAddEditUnit}
               />
 
               {/* Firebase Auth Email Synchronization Section when email is edited */}

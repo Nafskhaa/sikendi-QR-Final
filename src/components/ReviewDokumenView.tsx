@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   Download,
@@ -14,7 +16,6 @@ import {
   Search,
   Settings2,
   ShieldCheck,
-  Upload,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../context/AppStore';
@@ -32,12 +33,12 @@ import {
   isAnnualCycleCategory,
   isUnitInRoleScope,
   REGULATION_FOLDER_ORDER,
+  resolveDisplayLastReviewDate,
 } from '../utils/documentLogic';
 import { areUnitsEquivalent, groupMasterUnitsByDivision } from '../data/masterData';
 import {
   downloadReviewFormDocx,
   downloadReviewFormPdf,
-  generateReviewFormPdfBlob,
 } from '../utils/reviewFormGenerator';
 import { formatWibDateOnly, formatWibDateTime, getWibDateKey, getWibParts } from '../utils/wibTime';
 import { triggerFileDownloadFromDataUrl } from '../utils/spoGenerator';
@@ -115,6 +116,7 @@ export const ReviewDokumenView: React.FC = () => {
     updateNotificationSettings,
     submitDocumentReview,
     approveDocumentReviewByQr,
+    resolveQrReviewPdfBinary,
     openDocumentById,
     resolveDocBinary,
     resolveVaultBinaryByKey,
@@ -150,15 +152,16 @@ export const ReviewDokumenView: React.FC = () => {
 
   // Execute Review Modal state (100% aligned with official MHKN Formulir Review Dokumen)
   const [reviewModalDoc, setReviewModalDoc] = useState<HospitalDocument | null>(null);
+  const [reviewDate, setReviewDate] = useState(todayWib);
+  const [revisionLabel, setRevisionLabel] = useState('');
   const [outcome, setOutcome] = useState<DocumentReviewOutcome>('tidak_perlu_perubahan');
+  const [changeDescription, setChangeDescription] = useState('');
   const [reviewerName, setReviewerName] = useState(currentUser?.name ?? '');
   const [reviewerTitle, setReviewerTitle] = useState(currentUser?.title ?? '');
   const [functionalUnit, setFunctionalUnit] = useState('');
-  const [formFile, setFormFile] = useState<File | null>(null);
-  const [revisionFile, setRevisionFile] = useState<File | null>(null);
-  const [generatingAutoPdf, setGeneratingAutoPdf] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Detail & QR Approval Review Modal
   const [detailModalDocId, setDetailModalDocId] = useState<string | null>(null);
@@ -302,12 +305,18 @@ export const ReviewDokumenView: React.FC = () => {
         setDetailModalDocId(targetDoc.id);
       } else if (!isDirektur) {
         setReviewModalDoc(targetDoc);
+        setReviewDate(todayWib);
+        setRevisionLabel(
+          targetDoc.kebijakanData?.revisionNumber ||
+            targetDoc.spoData?.revisionNumber ||
+            targetDoc.version ||
+            '00'
+        );
         setOutcome('tidak_perlu_perubahan');
+        setChangeDescription('');
         setReviewerName(currentUser?.name ?? '');
         setReviewerTitle(currentUser?.title ?? '');
         setFunctionalUnit(targetDoc.unit || currentUser?.unit || '');
-        setFormFile(null);
-        setRevisionFile(null);
         setFormError(null);
       } else {
         setDetailModalDocId(targetDoc.id);
@@ -412,48 +421,16 @@ export const ReviewDokumenView: React.FC = () => {
 
   const openExecuteReview = (doc: HospitalDocument) => {
     setReviewModalDoc(doc);
+    setReviewDate(todayWib);
+    setRevisionLabel(
+      doc.kebijakanData?.revisionNumber || doc.spoData?.revisionNumber || doc.version || '00'
+    );
     setOutcome('tidak_perlu_perubahan');
+    setChangeDescription('');
     setReviewerName(currentUser?.name ?? '');
     setReviewerTitle(currentUser?.title ?? '');
     setFunctionalUnit(doc.unit || currentUser?.unit || '');
-    setFormFile(null);
-    setRevisionFile(null);
     setFormError(null);
-  };
-
-  const currentFormOverrides = useMemo(
-    () => ({
-      reviewDate: todayWib,
-      revisionLabel: reviewModalDoc?.version || '',
-      outcome,
-      reviewerName,
-      reviewerUnit: functionalUnit,
-    }),
-    [todayWib, reviewModalDoc?.version, outcome, reviewerName, functionalUnit]
-  );
-
-  const handleAttachFilledOfficialPdf = async () => {
-    if (!reviewModalDoc) return;
-    setGeneratingAutoPdf(true);
-    try {
-      const blob = await generateReviewFormPdfBlob(reviewModalDoc, undefined, currentFormOverrides);
-      const safeNum = (reviewModalDoc.docNumber || reviewModalDoc.title)
-        .replace(/[^a-zA-Z0-9_-]+/g, '_')
-        .slice(0, 42);
-      const generatedFile = new File([blob], `Formulir_Review_Dokumen_${safeNum}.pdf`, {
-        type: 'application/pdf',
-      });
-      setFormFile(generatedFile);
-      addToast({
-        type: 'success',
-        title: 'Formulir Resmi PDF Terlampir',
-        description: `Formulir sesuai format asli MHKN (${generatedFile.name}) siap dikirim ke QR.`,
-      });
-    } catch {
-      setFormError('Gagal membuat file PDF formulir otomatis. Silakan unduh atau unggah manual.');
-    } finally {
-      setGeneratingAutoPdf(false);
-    }
   };
 
   const handleSubmitReview = async (e: React.FormEvent) => {
@@ -465,21 +442,17 @@ export const ReviewDokumenView: React.FC = () => {
       setFormError('Nama terang reviewer dan jabatan wajib diisi.');
       return;
     }
-    if (!formFile) {
-      setFormError('Upload hasil Formulir Review Dokumen (PDF/DOCX) atau klik "Lampirkan Formulir PDF Terisi" wajib dilakukan.');
-      return;
-    }
 
     setSubmitting(true);
     const res = await submitDocumentReview({
       docId: reviewModalDoc.id,
-      reviewDate: todayWib,
+      reviewDate: reviewDate || todayWib,
+      revisionLabel: revisionLabel.trim() || undefined,
       functionalUnit: functionalUnit || reviewModalDoc.unit,
       outcome,
+      changeDescription: outcome === 'perlu_revisi' ? changeDescription.trim() || undefined : undefined,
       reviewerName,
       reviewerTitle,
-      formFile,
-      revisionFile,
     });
     setSubmitting(false);
 
@@ -490,7 +463,42 @@ export const ReviewDokumenView: React.FC = () => {
     setReviewModalDoc(null);
   };
 
+  const handlePreviewQrReviewPdf = async (doc: HospitalDocument, review: DocumentReviewRecord) => {
+    if (!isAdminQr) return;
+    const pdfName =
+      review.approvedPdfFileName ||
+      review.formFileName ||
+      `Hasil_Review_${(doc.docNumber || doc.title).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 42)}.pdf`;
+    const dataUrl = await resolveQrReviewPdfBinary(
+      review.approvedPdfServerId || review.id,
+      review.approvedPdfVaultKey || review.formVaultKey
+    );
+    if (dataUrl) {
+      setPreviewAttachment({ fileName: pdfName, dataUrl, isPdf: true });
+      return;
+    }
+    await downloadReviewFormPdf(doc, review);
+  };
+
+  const handleDownloadQrReviewPdf = async (doc: HospitalDocument, review: DocumentReviewRecord) => {
+    if (!isAdminQr) return;
+    const pdfName =
+      review.approvedPdfFileName ||
+      review.formFileName ||
+      `Hasil_Review_${(doc.docNumber || doc.title).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 42)}.pdf`;
+    const dataUrl = await resolveQrReviewPdfBinary(
+      review.approvedPdfServerId || review.id,
+      review.approvedPdfVaultKey || review.formVaultKey
+    );
+    if (dataUrl) {
+      triggerFileDownloadFromDataUrl(dataUrl, pdfName);
+      return;
+    }
+    await downloadReviewFormPdf(doc, review);
+  };
+
   const handleDownloadVaultAttachment = async (vaultKey: string | undefined, fileName: string) => {
+    if (!isAdminQr) return;
     if (!vaultKey) {
       addToast({ type: 'warning', title: 'Berkas Tidak Ditemukan', description: 'Lampiran tidak tersedia di penyimpanan.' });
       return;
@@ -504,6 +512,7 @@ export const ReviewDokumenView: React.FC = () => {
   };
 
   const handlePreviewVaultAttachment = async (vaultKey: string | undefined, fileName: string) => {
+    if (!isAdminQr) return;
     if (!vaultKey) {
       addToast({ type: 'warning', title: 'Berkas Tidak Ditemukan', description: 'Lampiran tidak tersedia di penyimpanan.' });
       return;
@@ -637,22 +646,28 @@ export const ReviewDokumenView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void downloadReviewFormDocx()}
-              className="inline-flex items-center gap-2 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-[#0B2D72] shadow-sm hover:bg-sky-50 transition"
-            >
-              <Download className="h-4 w-4" />
-              Unduh Formulir Resmi (.docx)
-            </button>
-            <button
-              type="button"
-              onClick={() => void downloadReviewFormPdf()}
-              className="inline-flex items-center gap-2 rounded-xl bg-white/15 border border-white/30 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25 transition"
-            >
-              <FileText className="h-4 w-4" />
-              Unduh Formulir (.pdf)
-            </button>
+            {currentUser?.role !== 'kanit' &&
+              currentUser?.role !== 'kadep' &&
+              currentUser?.role !== 'kadiv' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void downloadReviewFormDocx()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-[#0B2D72] shadow-sm hover:bg-sky-50 transition"
+                  >
+                    <Download className="h-4 w-4" />
+                    Unduh Formulir Resmi (.docx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadReviewFormPdf()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-white/15 border border-white/30 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25 transition"
+                  >
+                    <FileText className="h-4 w-4" />
+                    Unduh Formulir (.pdf)
+                  </button>
+                </>
+              )}
             {isAdminQr && (
               <button
                 type="button"
@@ -945,7 +960,28 @@ export const ReviewDokumenView: React.FC = () => {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="flex items-center justify-end gap-1.5 border-b border-slate-100 bg-slate-50/50 px-4 py-1.5">
+          <button
+            type="button"
+            onClick={() => tableScrollRef.current?.scrollBy({ left: -280, behavior: 'smooth' })}
+            aria-label="Geser tabel ke kiri"
+            title="Geser tabel ke kiri"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => tableScrollRef.current?.scrollBy({ left: 280, behavior: 'smooth' })}
+            aria-label="Geser tabel ke kanan"
+            title="Geser tabel ke kanan"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div ref={tableScrollRef} className="overflow-x-auto">
           <table className="w-full min-w-[1260px] border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
@@ -1022,7 +1058,10 @@ export const ReviewDokumenView: React.FC = () => {
                           )}
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap text-slate-700">
-                          {doc.lastReviewedAt ? formatWibDateOnly(doc.lastReviewedAt) : '-'}
+                          {(() => {
+                            const displayLastReview = resolveDisplayLastReviewDate(doc);
+                            return displayLastReview ? formatWibDateOnly(displayLastReview) : '-';
+                          })()}
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap font-medium text-slate-800">
                           {isAnnual
@@ -1088,15 +1127,17 @@ export const ReviewDokumenView: React.FC = () => {
                               Detail
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => void downloadReviewFormDocx(doc)}
-                              title="Unduh Formulir Review resmi MHKN (.docx)"
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              Form
-                            </button>
+                            {isAdminQr && reviewWorkflowStatus === 'disetujui_qr' && latestReview && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadQrReviewPdf(doc, latestReview)}
+                                title="Unduh output Formulir Review yang telah disetujui QR (.pdf)"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Form
+                              </button>
+                            )}
 
                             {reviewCount > 0 && (
                               <button
@@ -1318,75 +1359,116 @@ export const ReviewDokumenView: React.FC = () => {
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap gap-2 pt-1">
-                            {primaryFormName && (
-                              <>
+                          {/* Post-QR-approval active revision bar (ONLY when outcome === 'perlu_revisi' & disetujui QR) */}
+                          {wfStatus === 'disetujui_qr' && latestReview.outcome === 'perlu_revisi' && (
+                            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5">
+                              <p className="text-xs font-semibold text-[#0B2D72]">
+                                Silakan input dokumen revisi di Document Management setelah disetujui oleh QR
+                              </p>
+                              <p className="text-[11px] text-slate-600 mt-0.5">
+                                Review telah disetujui QR. Anda dapat langsung menginput dokumen revisi di menu Document Management.
+                              </p>
+                            </div>
+                          )}
+
+                          {/* QR-ONLY Review PDF Output & Attachments */}
+                          {isAdminQr && (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {wfStatus === 'disetujui_qr' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handlePreviewQrReviewPdf(detailModalDoc, latestReview)
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-50"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" />
+                                    Lihat PDF Review (Khusus QR)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleDownloadQrReviewPdf(detailModalDoc, latestReview)
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0065A4] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#004E82]"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    Unduh PDF Review (Khusus QR)
+                                  </button>
+                                </>
+                              )}
+                              {primaryFormName && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handlePreviewVaultAttachment(
+                                        primaryFormVaultKey,
+                                        primaryFormName
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-50"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" />
+                                    Preview Formulir Review
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleDownloadVaultAttachment(
+                                        primaryFormVaultKey,
+                                        primaryFormName
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-100"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    Unduh: {primaryFormName}
+                                  </button>
+                                </>
+                              )}
+                              {wfStatus !== 'disetujui_qr' && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    void handlePreviewVaultAttachment(
-                                      primaryFormVaultKey,
-                                      primaryFormName
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#005B94] hover:bg-sky-50"
+                                  onClick={() => void downloadReviewFormPdf(detailModalDoc, latestReview)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                                 >
-                                  <Eye className="h-3.5 w-3.5" />
-                                  Preview Formulir Review
+                                  <FileText className="h-3.5 w-3.5" />
+                                  Cetak Formulir Resmi PDF
                                 </button>
+                              )}
+                              {latestReview.revisionFileName && (
                                 <button
                                   type="button"
                                   onClick={() =>
                                     void handleDownloadVaultAttachment(
-                                      primaryFormVaultKey,
-                                      primaryFormName
+                                      latestReview.revisionVaultKey,
+                                      latestReview.revisionFileName!
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 rounded-lg bg-[#0065A4] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#004E82]"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
                                 >
                                   <Download className="h-3.5 w-3.5" />
-                                  Unduh: {primaryFormName}
+                                  Draft Revisi: {latestReview.revisionFileName}
                                 </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => void downloadReviewFormPdf(detailModalDoc, latestReview)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                            >
-                              <FileText className="h-3.5 w-3.5" />
-                              Cetak Formulir Resmi PDF
-                            </button>
-                            {latestReview.revisionFileName && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleDownloadVaultAttachment(
-                                    latestReview.revisionVaultKey,
-                                    latestReview.revisionFileName!
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                                Draft Revisi: {latestReview.revisionFileName}
-                              </button>
-                            )}
-                          </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <p className="text-slate-500">
-                          Belum ada unggahan Formulir Review dari Kanit, Kadep, atau Kadiv untuk siklus ini.
+                          Belum ada pengajuan Formulir Review dari Kanit, Kadep, atau Kadiv untuk siklus ini.
                         </p>
                       )}
                     </div>
 
-                    {/* Inline Preview for Uploaded Review Form */}
-                    {previewAttachment && (
+                    {/* Inline Preview for QR-Only Review PDF / Attachment */}
+                    {isAdminQr && previewAttachment && (
                       <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3 space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-[#0B2D72] truncate">
-                            Preview Lampiran Hasil Review: {previewAttachment.fileName}
+                            Preview Lampiran Hasil Review (Khusus QR): {previewAttachment.fileName}
                           </span>
                           <div className="flex items-center gap-2 shrink-0">
                             <button
@@ -1510,8 +1592,8 @@ export const ReviewDokumenView: React.FC = () => {
                           }}
                           className="inline-flex items-center gap-1.5 rounded-xl bg-[#0065A4] px-4 py-2 text-xs font-semibold text-white hover:bg-[#004E82] transition"
                         >
-                          <Upload className="h-4 w-4" />
-                          Isi &amp; Upload Hasil Review
+                          <FileCheck2 className="h-4 w-4" />
+                          Isi Formulir Review
                         </button>
                       )}
                       <button
@@ -1563,36 +1645,14 @@ export const ReviewDokumenView: React.FC = () => {
                 </button>
               </div>
 
-              {/* Scrollable Body */}
-              <div className="flex-1 overflow-y-auto p-5 space-y-4">
-                {/* Official Template Preview Banner & Download Buttons */}
+              {/* Scrollable Body — header & footer stay pinned */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-4">
+                {/* Document Metadata Info Card */}
                 <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 space-y-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono font-bold text-[#0B2D72]">
                       {reviewModalDoc.docNumber || 'Tanpa Nomor (Siklus Tahunan)'}
                     </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void downloadReviewFormDocx(reviewModalDoc, undefined, currentFormOverrides)
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg bg-white border border-sky-200 px-2.5 py-1 text-[11px] font-semibold text-[#0B2D72] hover:bg-sky-100"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Unduh Form Asli (.docx)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void downloadReviewFormPdf(reviewModalDoc, undefined, currentFormOverrides)
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg bg-white border border-sky-200 px-2.5 py-1 text-[11px] font-semibold text-[#0B2D72] hover:bg-sky-100"
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                        Unduh Form Asli (.pdf)
-                      </button>
-                    </div>
                   </div>
                   <p className="font-semibold text-slate-900 text-sm">{reviewModalDoc.title}</p>
                   <p className="text-slate-600">
@@ -1612,7 +1672,35 @@ export const ReviewDokumenView: React.FC = () => {
                   </div>
                 )}
 
-                {/* Pertimbangan/alasan review dokumen (Exact 3 radio options, clean & compact) */}
+                {/* Bar Tanggal Review & Nomor Revisi (tanpa fitur hapus) */}
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Tanggal Review *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={reviewDate}
+                      onChange={(e) => setReviewDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-[#0B5A8E] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Revisi
+                    </label>
+                    <input
+                      type="text"
+                      value={revisionLabel}
+                      onChange={(e) => setRevisionLabel(e.target.value)}
+                      placeholder="Contoh: 00"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-[#0B5A8E] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Pertimbangan/alasan review dokumen (Exact 3 radio options) */}
                 <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
                   <label className="block text-xs font-bold text-slate-800">
                     Pertimbangan / alasan review dokumen *
@@ -1656,6 +1744,23 @@ export const ReviewDokumenView: React.FC = () => {
                         Dokumen ada perubahan pada ... (tulis perubahan dokumen)
                       </span>
                     </label>
+
+                    {outcome === 'perlu_revisi' && (
+                      <div className="pl-6 space-y-2.5 pt-1">
+                        <textarea
+                          rows={2}
+                          value={changeDescription}
+                          onChange={(e) => setChangeDescription(e.target.value)}
+                          placeholder="Tuliskan bagian/isi perubahan dokumen..."
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-[#0B5A8E] focus:outline-none"
+                        />
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                          <p className="text-xs font-semibold text-slate-700">
+                            Silakan input dokumen revisi di Document Management setelah disetujui oleh QR
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1699,67 +1804,6 @@ export const ReviewDokumenView: React.FC = () => {
                       className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-[#0B5A8E] focus:outline-none"
                     />
                   </div>
-                </div>
-
-                {/* Mandatory Upload Hasil Review (OR 1-click Attach Filled Official PDF) */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="block text-xs font-bold text-slate-800">
-                      Upload Hasil Formulir Review Dokumen (PDF / DOCX) *{' '}
-                      <span className="text-rose-600">(WAJIB)</span>
-                    </label>
-                    <button
-                      type="button"
-                      disabled={generatingAutoPdf}
-                      onClick={() => void handleAttachFilledOfficialPdf()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 transition"
-                    >
-                      <FileCheck2 className="h-3.5 w-3.5" />
-                      {generatingAutoPdf
-                        ? 'Membuat PDF Resmi...'
-                        : 'Lampirkan Formulir PDF Terisi'}
-                    </button>
-                  </div>
-                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-dashed border-[#0B5A8E] bg-white px-4 py-3 text-xs hover:bg-sky-50/50 transition">
-                    <span className="flex items-center gap-2 text-slate-700 truncate">
-                      <Upload className="h-4 w-4 text-[#0B5A8E] shrink-0" />
-                      {formFile ? (
-                        <span className="font-semibold text-emerald-700 truncate">{formFile.name}</span>
-                      ) : (
-                        'Pilih file Formulir Review Dokumen yang telah diisi (.pdf, .doc, .docx)'
-                      )}
-                    </span>
-                    <input
-                      type="file"
-                      accept=".pdf,.doc,.docx"
-                      className="hidden"
-                      onChange={(e) => setFormFile(e.target.files?.[0] ?? null)}
-                    />
-                  </label>
-
-                  {(outcome === 'perlu_revisi' || outcome === 'perlu_pembaruan') && (
-                    <div className="pt-2 border-t border-slate-200">
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Lampiran Draft Revisi (Opsional · PDF / DOCX)
-                      </label>
-                      <label className="flex cursor-pointer items-center justify-between rounded-xl border border-dashed border-slate-300 bg-white px-4 py-2.5 text-xs hover:bg-slate-50 transition">
-                        <span className="flex items-center gap-2 text-slate-600 truncate">
-                          <Upload className="h-4 w-4 text-slate-500 shrink-0" />
-                          {revisionFile ? (
-                            <span className="font-semibold text-emerald-700 truncate">{revisionFile.name}</span>
-                          ) : (
-                            'Pilih file lampiran draft revisi (opsional)'
-                          )}
-                        </span>
-                        <input
-                          type="file"
-                          accept=".pdf,.doc,.docx"
-                          className="hidden"
-                          onChange={(e) => setRevisionFile(e.target.files?.[0] ?? null)}
-                        />
-                      </label>
-                    </div>
-                  )}
                 </div>
               </div>
 
@@ -1861,59 +1905,73 @@ export const ReviewDokumenView: React.FC = () => {
                             Perubahan: {rev.changeDescription}
                           </p>
                         )}
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          {rev.formFileName && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleDownloadVaultAttachment(rev.formVaultKey, rev.formFileName)
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              Formulir: {rev.formFileName}
-                            </button>
-                          )}
-                          {rev.kanitFormFileName && rev.kanitFormFileName !== rev.formFileName && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleDownloadVaultAttachment(
-                                  rev.kanitFormVaultKey,
-                                  rev.kanitFormFileName!
-                                )
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              Lampiran Kanit: {rev.kanitFormFileName}
-                            </button>
-                          )}
-                          {rev.kadepKadivFormFileName &&
-                            rev.kadepKadivFormFileName !== rev.formFileName && (
+                        {isAdminQr && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {normalizedStatus === 'disetujui_qr' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadQrReviewPdf(historyModalDoc, rev)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0065A4] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#004E82]"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Unduh PDF Review (Khusus QR)
+                              </button>
+                            )}
+                            {rev.formFileName && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleDownloadVaultAttachment(rev.formVaultKey, rev.formFileName!)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Formulir: {rev.formFileName}
+                              </button>
+                            )}
+                            {rev.kanitFormFileName && rev.kanitFormFileName !== rev.formFileName && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   void handleDownloadVaultAttachment(
-                                    rev.kadepKadivFormVaultKey,
-                                    rev.kadepKadivFormFileName!
+                                    rev.kanitFormVaultKey,
+                                    rev.kanitFormFileName!
                                   )
                                 }
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
                               >
                                 <Download className="h-3.5 w-3.5" />
-                                Lampiran Kadep/Kadiv: {rev.kadepKadivFormFileName}
+                                Lampiran Kanit: {rev.kanitFormFileName}
                               </button>
                             )}
-                          <button
-                            type="button"
-                            onClick={() => void downloadReviewFormPdf(historyModalDoc, rev)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            Unduh Formulir Resmi PDF
-                          </button>
-                        </div>
+                            {rev.kadepKadivFormFileName &&
+                              rev.kadepKadivFormFileName !== rev.formFileName && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDownloadVaultAttachment(
+                                      rev.kadepKadivFormVaultKey,
+                                      rev.kadepKadivFormFileName!
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  Lampiran Kadep/Kadiv: {rev.kadepKadivFormFileName}
+                                </button>
+                              )}
+                            {normalizedStatus !== 'disetujui_qr' && (
+                              <button
+                                type="button"
+                                onClick={() => void downloadReviewFormPdf(historyModalDoc, rev)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                                Unduh Formulir Resmi PDF
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })

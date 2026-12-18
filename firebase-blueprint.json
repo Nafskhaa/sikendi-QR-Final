@@ -78,11 +78,11 @@
         },
         "parentUnits": {
           "type": "array",
-          "description": "Bounded list of parent units covered by this account (max 15)."
+          "description": "Bounded list of parent units covered by this account (max 30)."
         },
         "managedUnits": {
           "type": "array",
-          "description": "Bounded list of units supervised by Kadep/Kadiv/Kanit (max 40)."
+          "description": "Bounded list of units supervised by Kadep/Kadiv/Kanit (max 120)."
         },
         "active": {
           "type": "boolean"
@@ -175,7 +175,7 @@
         },
         "managedUnits": {
           "type": "array",
-          "description": "Bounded list of units supervised by Kadep/Kadiv/Kanit (max 40)."
+          "description": "Bounded list of units supervised by Kadep/Kadiv/Kanit (max 120)."
         },
         "active": {
           "type": "boolean"
@@ -276,7 +276,7 @@
         },
         "inputType": {
           "type": "string",
-          "enum": ["upload", "builder", "blank_form"]
+          "enum": ["baru", "migrasi", "upload", "builder", "blank_form"]
         },
         "description": {
           "type": "string",
@@ -288,7 +288,7 @@
         },
         "stage": {
           "type": "string",
-          "enum": ["draft", "kadep_review", "kadiv_review", "qr_review", "ready_to_print", "evaluation", "archived"]
+          "enum": ["draft", "kadep_review", "kadiv_review", "qr_review", "ready_to_print", "pending_verification", "evaluation", "archived"]
         },
         "workflowSubStatus": {
           "type": "string",
@@ -520,7 +520,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["Pedoman", "Panduan", "SK"]
+          "enum": ["Kebijakan", "Pedoman", "Panduan", "SK"]
         },
         "title": {
           "type": "string",
@@ -674,7 +674,13 @@
         },
         "outcome": {
           "type": "string",
-          "enum": ["masih_berlaku", "perlu_revisi", "perlu_pembaruan_3_tahun"]
+          "enum": [
+            "tidak_perlu_perubahan",
+            "perlu_pembaruan",
+            "perlu_revisi",
+            "masih_berlaku",
+            "perlu_pembaruan_3_tahun"
+          ]
         },
         "notes": {
           "type": "string",
@@ -684,14 +690,45 @@
           "type": "string",
           "maxLength": 1500
         },
+        "changeDescription": {
+          "type": "string",
+          "maxLength": 1500
+        },
         "formFileName": {
           "type": "string",
-          "minLength": 1,
           "maxLength": 240
         },
         "revisionFileName": {
           "type": "string",
           "maxLength": 240
+        },
+        "approvedPdfFileName": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "workflowStatus": {
+          "type": "string",
+          "enum": ["menunggu_kadep_kadiv", "menunggu_approval_qr", "disetujui_qr", "perlu_tindak_lanjut"]
+        },
+        "qrDecision": {
+          "type": "string",
+          "enum": ["pending", "approved", "follow_up"]
+        },
+        "qrApprovedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "qrApprovedAt": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "qrFollowUpNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "statusAfterApproval": {
+          "type": "string",
+          "enum": ["berlaku", "expired"]
         },
         "submittedAt": {
           "type": "string",
@@ -705,6 +742,10 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
@@ -725,7 +766,6 @@
         "outcome",
         "notes",
         "recommendation",
-        "formFileName",
         "submittedAt",
         "ownerUid",
         "createdAt"

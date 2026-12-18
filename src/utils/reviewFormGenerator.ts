@@ -16,7 +16,7 @@ import {
 } from 'docx';
 import { jsPDF } from 'jspdf';
 import type { DocumentCategory, DocumentReviewOutcome, DocumentReviewRecord, HospitalDocument } from '../types/qr';
-import { formatWibDateOnly } from './wibTime';
+import { formatWibDateOnly, formatWibDateTime } from './wibTime';
 import { fetchMhknLogoBytes } from './spoGenerator';
 
 export interface ReviewFormPrefill {
@@ -24,6 +24,7 @@ export interface ReviewFormPrefill {
   title?: string;
   category?: DocumentCategory | string;
   unit?: string;
+  effectiveDate?: string;
   functionalUnit?: string;
   revisionLabel?: string;
   reviewDate?: string;
@@ -31,6 +32,9 @@ export interface ReviewFormPrefill {
   reviewerTitle?: string;
   outcome?: DocumentReviewOutcome;
   changeDescription?: string;
+  qrApprovedBy?: string;
+  qrApprovedTitle?: string;
+  qrApprovedAt?: string;
 }
 
 const BORDER_ALL = {
@@ -93,11 +97,28 @@ function buildPrefill(
 
   const rawRevision = (overrides?.revisionLabel ?? record?.revisionLabel ?? doc?.version ?? '').trim();
 
+  const rawEffectiveDate = (overrides?.effectiveDate ?? record?.effectiveDate ?? doc?.effectiveDate ?? '').trim();
+  const formattedEffectiveDate = rawEffectiveDate
+    ? /^\d{4}-\d{2}-\d{2}/.test(rawEffectiveDate)
+      ? formatWibDateOnly(rawEffectiveDate)
+      : rawEffectiveDate
+    : '';
+
+  const rawQrApprovedAt = (overrides?.qrApprovedAt ?? record?.qrApprovedAt ?? '').trim();
+  const formattedQrApprovedAt = rawQrApprovedAt
+    ? rawQrApprovedAt.includes('T')
+      ? formatWibDateTime(rawQrApprovedAt)
+      : /^\d{4}-\d{2}-\d{2}/.test(rawQrApprovedAt)
+      ? formatWibDateOnly(rawQrApprovedAt)
+      : rawQrApprovedAt
+    : '';
+
   return {
     docNumber: rawNumber,
     title: displayTitle,
     category: overrides?.category ?? record?.category ?? doc?.category,
-    unit: (overrides?.unit ?? doc?.unit ?? '').trim(),
+    unit: (overrides?.unit ?? record?.unit ?? doc?.unit ?? '').trim(),
+    effectiveDate: formattedEffectiveDate,
     functionalUnit: rawUnit,
     revisionLabel: rawRevision,
     reviewDate: formattedDate,
@@ -105,6 +126,9 @@ function buildPrefill(
     reviewerTitle: (overrides?.reviewerTitle ?? record?.reviewerTitle ?? '').trim(),
     outcome: overrides?.outcome ?? record?.outcome,
     changeDescription: (overrides?.changeDescription ?? record?.changeDescription ?? '').trim(),
+    qrApprovedBy: (overrides?.qrApprovedBy ?? record?.qrApprovedBy ?? '').trim(),
+    qrApprovedTitle: (overrides?.qrApprovedTitle ?? record?.qrApprovedTitle ?? '').trim(),
+    qrApprovedAt: formattedQrApprovedAt,
   };
 }
 
@@ -618,8 +642,15 @@ export function generateReviewFormPdfDataUri(
 
   y += headerH;
 
-  // Row 4: Nama/Judul Dokumen (2 cells matching leftColW & rightW)
-  const titleLines = f.title ? pdf.splitTextToSize(f.title, rightW - 5) : [];
+  // Row 4: Nama/Judul Dokumen (2 cells matching leftColW & rightW) + Unit & Tanggal Efektif
+  const metaSubLine = [
+    f.unit ? `Unit: ${f.unit}` : '',
+    f.effectiveDate ? `Tanggal Efektif: ${f.effectiveDate}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const fullTitleText = metaSubLine && f.title ? `${f.title}\n${metaSubLine}` : f.title || metaSubLine;
+  const titleLines = fullTitleText ? pdf.splitTextToSize(fullTitleText, rightW - 5) : [];
   const row4H = Math.max(9.5, titleLines.length * 4.8 + 4.5);
   pdf.rect(left, y, leftColW, row4H);
   pdf.rect(rightX, y, rightW, row4H);
@@ -699,6 +730,27 @@ export function generateReviewFormPdfDataUri(
   pdf.text('Diajukan oleh,', left + 2.5, y + 13.5);
   pdf.text(namaLine, left + 2.5, y + 29.0);
   pdf.text(unitLine, left + 2.5, y + 36.2);
+  y += row7H;
+
+  // Row 8 (Auto-generated QR Approval Record — appended after QR approval)
+  if (f.qrApprovedBy || f.qrApprovedAt) {
+    const row8H = 26;
+    pdf.rect(left, y, width, row8H);
+    pdf.setFont('times', 'bold');
+    pdf.setFontSize(10.5);
+    pdf.text('Disetujui oleh Departemen Quality & Risk (QR):', left + 2.5, y + 6.2);
+    pdf.setFont('times', 'normal');
+    pdf.setFontSize(10.2);
+    const approverIdentity = f.qrApprovedTitle
+      ? `${f.qrApprovedBy || 'Admin QR'} (${f.qrApprovedTitle})`
+      : f.qrApprovedBy || 'Admin QR';
+    pdf.text(`Identitas QR : ${approverIdentity}`, left + 2.5, y + 13.0);
+    pdf.text(
+      `Tanggal Approval : ${f.qrApprovedAt || f.reviewDate || '-'}`,
+      left + 2.5,
+      y + 19.5
+    );
+  }
 
   return pdf.output('datauristring');
 }

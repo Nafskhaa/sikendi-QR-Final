@@ -35,6 +35,10 @@ import {
   type EmailNotificationCategory,
   type EmailNotificationItemSummary,
 } from './src/server/emailNotifier.ts';
+import {
+  handleReadQrReviewPdf,
+  handleSaveQrReviewPdf,
+} from './src/server/reviewPdfAccess.ts';
 
 const VALID_ROLES = new Set<UserRole>(['admin_qr', 'kanit', 'kadep', 'kadiv', 'direktur']);
 const VALID_CATEGORIES = new Set<DocumentCategory>([
@@ -68,32 +72,73 @@ async function findSofficeBinary(): Promise<string | null> {
   return null;
 }
 
-const isDevelopment = process.env.NODE_ENV === 'development';
+const isNpmStart = process.env.npm_lifecycle_event === 'start';
+const isDevelopment = process.env.NODE_ENV === 'development' && !isNpmStart;
 const hasBuiltDist = fs.existsSync(path.resolve(__dirname, 'dist', 'index.html'));
 const isProduction = process.env.NODE_ENV === 'production' || (!isDevelopment && hasBuiltDist);
 
+function parseCliFlagValue(flag: string): string | undefined {
+  const prefix = `${flag}=`;
+  for (let i = 0; i < process.argv.length; i += 1) {
+    const arg = process.argv[i];
+    if (arg === flag && process.argv[i + 1]) {
+      return process.argv[i + 1];
+    }
+    if (arg.startsWith(prefix)) {
+      return arg.slice(prefix.length);
+    }
+  }
+  return undefined;
+}
+
+function getDefaultAppPort(): number {
+  const fromEnv = Number(process.env.DEFAULT_APP_PORT);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) {
+    return fromEnv;
+  }
+  return 3000;
+}
+
 function resolvePort(): number {
-  const portIdx = process.argv.indexOf('--port');
-  if (portIdx !== -1 && process.argv[portIdx + 1]) {
-    const cliPort = Number(process.argv[portIdx + 1]);
+  const cliPortRaw = parseCliFlagValue('--port');
+  if (cliPortRaw) {
+    const cliPort = Number(cliPortRaw);
     if (Number.isFinite(cliPort) && cliPort > 0) {
       return cliPort;
     }
   }
+
+  const defaultAppPort = getDefaultAppPort();
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+
+  // Behind AI Studio's nginx reverse proxy, NGINX_PORT (typically 8080) is already bound
+  // by nginx and forwards traffic to DEFAULT_APP_PORT (3000).
+  if (
+    Number.isFinite(nginxPort) &&
+    nginxPort > 0 &&
+    (!Number.isFinite(envPort) || envPort <= 0 || envPort === nginxPort)
+  ) {
+    return defaultAppPort;
+  }
+
   if (!isProduction) {
-    const envPort = Number(process.env.PORT);
     if (Number.isFinite(envPort) && envPort > 0 && envPort !== 8080) {
       return envPort;
     }
-    return 3000;
+    return defaultAppPort;
   }
-  return Number(process.env.PORT || 3000);
+
+  if (Number.isFinite(envPort) && envPort > 0) {
+    return envPort;
+  }
+  return defaultAppPort;
 }
 
 function resolveHost(): string {
-  const hostIdx = process.argv.indexOf('--host');
-  if (hostIdx !== -1 && process.argv[hostIdx + 1]) {
-    return process.argv[hostIdx + 1];
+  const cliHost = parseCliFlagValue('--host');
+  if (cliHost) {
+    return cliHost;
   }
   return '0.0.0.0';
 }
@@ -338,6 +383,26 @@ async function createServer() {
       importedCount: result.importedCount,
       accounts: result.accounts,
       storage: result.storage,
+    });
+  });
+
+  const REVIEW_PDF_STORAGE_DIR = path.resolve(__dirname, 'data', 'review-pdfs');
+
+  app.post('/api/review-pdf', async (req, res) => {
+    await handleSaveQrReviewPdf({
+      req,
+      res,
+      store: accountStore,
+      storageDir: REVIEW_PDF_STORAGE_DIR,
+    });
+  });
+
+  app.get('/api/review-pdf/:reviewId', async (req, res) => {
+    await handleReadQrReviewPdf({
+      req,
+      res,
+      store: accountStore,
+      storageDir: REVIEW_PDF_STORAGE_DIR,
     });
   });
 
@@ -1173,8 +1238,26 @@ async function createServer() {
     });
   }
 
-  const httpServer = app.listen(PORT, HOST, () => {
-    console.log(`QR Portal MHKN server listening on http://${HOST}:${PORT}`);
+  const fallbackPort = getDefaultAppPort();
+  let activePort = PORT;
+  let retriedFallbackPort = false;
+
+  const httpServer = app.listen(activePort, HOST, () => {
+    console.log(`QR Portal MHKN server listening on http://${HOST}:${activePort}`);
+  });
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && !retriedFallbackPort && activePort !== fallbackPort) {
+      retriedFallbackPort = true;
+      activePort = fallbackPort;
+      console.warn(
+        `Port ${PORT} is already in use (likely reverse proxy); falling back to http://${HOST}:${activePort}`
+      );
+      httpServer.listen(activePort, HOST);
+      return;
+    }
+    console.error('QR Portal MHKN server failed to listen:', err);
+    process.exit(1);
   });
 
   const shutdown = () => {
