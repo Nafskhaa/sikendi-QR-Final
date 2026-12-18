@@ -5,7 +5,7 @@ interface MayapadaLogoProps {
   className?: string;
 }
 
-const OFFICIAL_LOGO_URL = '/assets/aistudio/LOGO_684a4f40.png';
+const OFFICIAL_LOGO_URL = '/assets/mayapada-emblem.png';
 
 /**
  * Crisp SVG fallback of the signature Mayapada dual-arc heart/wing emblem
