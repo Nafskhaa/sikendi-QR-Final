@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../context/AppStore';
 import type { UserRole } from '../types/qr';
-import { MayapadaLogo } from './MayapadaLogo';
 import { unlockNotifAudio } from '../utils/notificationSound';
 import { sendFirebasePasswordReset } from '../firebase';
 
@@ -164,38 +163,84 @@ export const LoginScreen: React.FC = () => {
       </div>
 
       <div className="relative z-10 w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
-        {/* Left Institutional Liquid Glass Showcase */}
+        {/* Left Institutional Teal-Blue Gradient Hero Showcase with Blended Mayapada Building */}
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-6 ios-glass rounded-[32px] p-7 sm:p-10 flex flex-col justify-between relative overflow-hidden"
+          className="lg:col-span-6 rounded-[32px] bg-[linear-gradient(155deg,#009688_0%,#006875_36%,#06506F_72%,#0B3C68_100%)] text-white p-7 sm:p-10 flex flex-col justify-between relative overflow-hidden shadow-[0_24px_60px_rgba(11,60,104,0.24)]"
         >
+          {/* Blended Modern Mayapada Hospital Building (Top-Right) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -top-20 -right-20 h-64 w-64 rounded-full bg-[#0065A4]/12 blur-3xl"
-          />
+            className="pointer-events-none select-none absolute top-0 right-0 z-[1] w-[62%] sm:w-[56%] max-w-[330px] h-[220px] sm:h-[255px] overflow-hidden opacity-90 [mask-image:radial-gradient(ellipse_92%_88%_at_74%_26%,black_42%,rgba(0,0,0,0.6)_68%,transparent_95%)]"
+          >
+            <img
+              src="/assets/mayapada-building.png"
+              alt="Gedung Mayapada Hospital Kuningan"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-top"
+            />
+          </div>
+
+          {/* Contrast Scrim behind hero heading so text remains crisp over building blend */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -bottom-24 -left-16 h-60 w-60 rounded-full bg-[#00A63E]/12 blur-3xl"
+            className="pointer-events-none absolute inset-0 z-[2] bg-[radial-gradient(circle_at_88%_12%,rgba(0,150,136,0.08)_0%,rgba(0,104,117,0.45)_44%,rgba(11,60,104,0.82)_82%)]"
           />
 
-          <div className="relative">
-            <MayapadaLogo variant="full" />
+          {/* Subtle Decorative Waves */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 600 260"
+            className="pointer-events-none select-none absolute bottom-0 right-0 z-[2] w-72 sm:w-80 h-36 opacity-35"
+            fill="none"
+          >
+            <path
+              d="M40 260 C170 210, 290 250, 420 175 C500 130, 560 140, 600 105"
+              stroke="#5EEAD4"
+              strokeWidth="1.5"
+            />
+            <path
+              d="M110 260 C235 215, 340 248, 470 185 C530 155, 575 162, 600 135"
+              stroke="#FFFFFF"
+              strokeOpacity="0.45"
+              strokeWidth="1.1"
+            />
+          </svg>
 
-            <div className="mt-7 inline-flex items-center gap-2 rounded-full bg-[#0065A4]/10 border border-[#0065A4]/20 px-3.5 py-1 text-xs font-semibold text-[#0065A4]">
-              <Sparkles className="w-3.5 h-3.5 text-[#00A63E]" />
+          <div className="relative z-10">
+            {/* White Mayapada Hospital Brand Lockup */}
+            <div className="inline-flex items-center gap-3">
+              <img
+                src="/assets/mayapada-emblem.png"
+                alt="Mayapada Hospital"
+                referrerPolicy="no-referrer"
+                className="h-9 sm:h-10 w-auto object-contain brightness-0 invert select-none"
+              />
+              <div className="leading-none">
+                <p className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
+                  mayapada
+                </p>
+                <p className="text-lg sm:text-xl font-extrabold tracking-tight text-white -mt-1">
+                  hospital
+                </p>
+                <p className="text-[10px] sm:text-[11px] font-semibold italic text-teal-100 mt-0.5">
+                  Experience Better Care
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-7 inline-flex items-center gap-2 rounded-full bg-white/15 backdrop-blur-md border border-white/25 px-3.5 py-1 text-xs font-semibold text-white shadow-2xs">
+              <Sparkles className="w-3.5 h-3.5 text-teal-200" />
               <span>SiKENDI — Mayapada Hospital Kuningan (MHKN)</span>
             </div>
 
-            <h1 className="mt-4 text-3xl sm:text-[36px] font-extrabold tracking-tight text-slate-900 leading-[1.15] text-balance">
-              SiKENDI —{' '}
-              <span className="bg-gradient-to-r from-[#0065A4] to-[#00A63E] bg-clip-text text-transparent">
-                Sistem Kendali Dokumen Terintegrasi
-              </span>
+            <h1 className="mt-4 text-3xl sm:text-[36px] font-extrabold tracking-tight text-white leading-[1.15] text-balance drop-shadow-[0_2px_12px_rgba(0,30,60,0.22)]">
+              SiKENDI — Sistem Kendali Dokumen Terintegrasi
             </h1>
 
-            <p className="mt-4 text-sm sm:text-[15px] text-slate-600 leading-relaxed max-w-xl">
+            <p className="mt-4 text-sm sm:text-[15px] text-sky-50/90 leading-relaxed max-w-xl">
               Pusat kendali regulasi resmi Mayapada Hospital Kuningan untuk penyusunan SPO,
               Kebijakan, Pedoman, Panduan, SK, Program Kerja, dan Laporan Evaluasi terstandar,
               proses persetujuan berjenjang berbasis tanda tangan manual terverifikasi, Portal UMAN,
@@ -203,22 +248,22 @@ export const LoginScreen: React.FC = () => {
             </p>
 
             <dl className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div className="rounded-[22px] bg-white/65 border border-white/90 p-4 shadow-2xs">
-                <dt className="text-xs font-bold text-[#0065A4] flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-[#0065A4]" />
-                  Proses Persetujuan Berjenjang
+              <div className="rounded-[22px] bg-white/12 backdrop-blur-md border border-white/20 p-4 shadow-2xs">
+                <dt className="text-xs font-bold text-white flex items-center gap-2">
+                  <FileCheck2 className="w-4 h-4 text-teal-200 shrink-0" />
+                  <span>Proses Persetujuan Berjenjang</span>
                 </dt>
-                <dd className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                <dd className="mt-1.5 text-xs text-sky-50/85 leading-relaxed">
                   Penyusunan KANIT, Persetujuan KADEP, Persetujuan KADIV, Review QR, Siap Dicetak
                   &amp; TTD Manual, hingga Verifikasi &amp; Rilis Control Copy.
                 </dd>
               </div>
-              <div className="rounded-[22px] bg-white/65 border border-white/90 p-4 shadow-2xs">
-                <dt className="text-xs font-bold text-[#008532] flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-[#00A63E]" />
-                  Kontrol Akses 5 Peran &amp; Audit Trail
+              <div className="rounded-[22px] bg-white/12 backdrop-blur-md border border-white/20 p-4 shadow-2xs">
+                <dt className="text-xs font-bold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-teal-200 shrink-0" />
+                  <span>Kontrol Akses 5 Peran &amp; Audit Trail</span>
                 </dt>
-                <dd className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                <dd className="mt-1.5 text-xs text-sky-50/85 leading-relaxed">
                   Autentikasi 5 peran resmi tervalidasi (Admin QR, Kanit, Kadep, Kadiv, Direktur),
                   pasangan berkas Word &amp; PDF wajib, serta sinkronisasi database terpusat.
                 </dd>
@@ -226,12 +271,12 @@ export const LoginScreen: React.FC = () => {
             </dl>
           </div>
 
-          <div className="relative mt-8 pt-5 border-t border-slate-200/70 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-slate-600">
+          <div className="relative z-10 mt-8 pt-5 border-t border-white/20 text-xs text-sky-100/90 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-white">
               Mayapada Hospital Kuningan ·{' '}
-              <span className="italic font-semibold text-[#00A63E]">Experience Better Care</span>
+              <span className="font-semibold text-teal-200">Experience Better Care</span>
             </span>
-            <span className="font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#0065A4]/10 text-[#0065A4]">
+            <span className="font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white/12 border border-white/25 text-white">
               SiKENDI · Document Control
             </span>
           </div>
@@ -242,7 +287,7 @@ export const LoginScreen: React.FC = () => {
           initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-6 ios-sheet rounded-[32px] p-6 sm:p-9 flex flex-col justify-between"
+          className="lg:col-span-6 rounded-[32px] bg-white border border-slate-200/80 shadow-[0_24px_60px_rgba(11,60,104,0.10)] p-6 sm:p-9 flex flex-col justify-between"
         >
           <div>
             <div>
@@ -259,7 +304,7 @@ export const LoginScreen: React.FC = () => {
             <div
               role="tablist"
               aria-label="Pilih Peran Login"
-              className="mt-6 ios-segmented p-1.5 grid grid-cols-2 sm:grid-cols-5 gap-1"
+              className="mt-6 rounded-2xl bg-slate-100/80 border border-slate-200/70 p-1.5 grid grid-cols-2 sm:grid-cols-5 gap-1"
             >
               {ROLE_OPTIONS.map((item) => {
                 const Icon = item.icon;
@@ -276,8 +321,8 @@ export const LoginScreen: React.FC = () => {
                     }}
                     className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2.5 px-2.5 text-xs font-semibold transition-all whitespace-nowrap ${
                       isSelected
-                        ? 'bg-gradient-to-r from-[#0065A4] to-[#0284C7] text-white shadow-[0_6px_16px_rgba(0,101,164,0.28)]'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                        ? 'bg-gradient-to-r from-[#00A3A6] to-[#007D8C] text-white shadow-[0_6px_16px_rgba(0,150,136,0.28)]'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/80'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -288,9 +333,9 @@ export const LoginScreen: React.FC = () => {
             </div>
 
             {/* Selected Role Scope Info */}
-            <div className="mt-4 rounded-2xl border border-[#0065A4]/15 bg-[#0065A4]/[0.04] px-4 py-3">
-              <p className="text-xs font-bold text-[#004E82] flex items-center gap-1.5">
-                <FileCheck2 className="w-3.5 h-3.5 text-[#0065A4] shrink-0" />
+            <div className="mt-4 rounded-2xl border border-[#0065A4]/15 bg-[#F0F7FC] px-4 py-3">
+              <p className="text-xs font-bold text-[#0B3C68] flex items-center gap-1.5">
+                <FileCheck2 className="w-3.5 h-3.5 text-[#00897B] shrink-0" />
                 <span>Peran Terpilih: {activeRoleMeta.label}</span>
               </p>
               <p className="mt-1 text-xs text-slate-600 leading-relaxed">
@@ -382,7 +427,7 @@ export const LoginScreen: React.FC = () => {
               <button
                 type="submit"
                 disabled={isSubmitting || isGoogleSigningIn}
-                className="btn-shimmer w-full inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#0065A4] to-[#0284C7] hover:from-[#004E82] hover:to-[#0065A4] disabled:opacity-70 px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_22px_rgba(0,101,164,0.3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0065A4] focus-visible:ring-offset-2 transition-all whitespace-nowrap"
+                className="btn-shimmer w-full inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#0073C0] via-[#0092B2] to-[#00B2A9] hover:from-[#005B9A] hover:to-[#008C85] disabled:opacity-70 px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_22px_rgba(0,130,170,0.3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00A3A6] focus-visible:ring-offset-2 transition-all whitespace-nowrap"
               >
                 <span>
                   {isSubmitting ? 'Memverifikasi akun Firebase...' : 'Masuk ke SiKENDI'}

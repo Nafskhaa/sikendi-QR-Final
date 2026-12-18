@@ -986,8 +986,8 @@ export const ReviewDokumenView: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
                 <th className="px-4 py-3">Nomor Dokumen</th>
-                <th className="px-4 py-3">Judul Dokumen</th>
-                <th className="px-3 py-3">Unit</th>
+                <th className="sticky left-0 z-[2] w-[260px] min-w-[260px] max-w-[260px] bg-slate-50 px-4 py-3">Judul Dokumen</th>
+                <th className="sticky left-[260px] z-[2] min-w-[120px] bg-slate-50 px-3 py-3 shadow-[inset_-1px_0_0_0_#e2e8f0,4px_0_8px_-4px_rgba(15,23,42,0.08)]">Unit</th>
                 <th className="px-3 py-3">Jenis</th>
                 <th className="px-3 py-3">Tgl Efektif</th>
                 <th className="px-3 py-3">Review Terakhir</th>
@@ -1031,7 +1031,7 @@ export const ReviewDokumenView: React.FC = () => {
                     const needsQrAction = isAdminQr && reviewWorkflowStatus === 'menunggu_approval_qr';
 
                     return (
-                      <tr key={doc.id} className="hover:bg-sky-50/40 transition-colors">
+                      <tr key={doc.id} className="group bg-white hover:bg-sky-50/40 transition-colors">
                         <td className="px-4 py-3 font-mono text-[11px] font-semibold text-slate-800">
                           {isAnnual ? (
                             <span className="text-slate-400 italic">
@@ -1041,14 +1041,14 @@ export const ReviewDokumenView: React.FC = () => {
                             doc.docNumber || <span className="text-amber-600">Belum Bernomor</span>
                           )}
                         </td>
-                        <td className="px-4 py-3 max-w-[260px]">
-                          <div className="font-semibold text-slate-900 line-clamp-2">{doc.title}</div>
+                        <td className="sticky left-0 z-[1] w-[260px] min-w-[260px] max-w-[260px] bg-white group-hover:bg-[#f9fdff] transition-colors px-4 py-3">
+                          <div className="font-semibold text-slate-900 break-words">{doc.title}</div>
                           <div className="mt-0.5 text-[11px] text-slate-500">
                             Versi {doc.version}
                             {reviewCount > 0 ? ` · ${reviewCount} riwayat review` : ''}
                           </div>
                         </td>
-                        <td className="px-3 py-3 font-medium text-slate-700">{doc.unit}</td>
+                        <td className="sticky left-[260px] z-[1] min-w-[120px] bg-white group-hover:bg-[#f9fdff] transition-colors px-3 py-3 font-medium text-slate-700 shadow-[inset_-1px_0_0_0_#e2e8f0,4px_0_8px_-4px_rgba(15,23,42,0.08)]">{doc.unit}</td>
                         <td className="px-3 py-3 text-slate-700">{getRegulationFolderLabel(doc.category)}</td>
                         <td className="px-3 py-3 whitespace-nowrap text-slate-700">
                           {doc.effectiveDate ? (
